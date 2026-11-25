@@ -36,6 +36,19 @@ Use the public result's `cleanup_on_error()`, `metrics_snapshot()` and normal
 is emitted through the existing public report. Setup pinning counters retain
 their historical linear-runtime labels, now including opted-in convolution weights.
 
+## Convolutions outside this route
+
+Without this option, `linear_runtime` manages only dense linear and embedding
+weights. Convolution weights above the small-tensor threshold stay on the
+offload device and are not streamed. Every linear-runtime report records them
+as `unmanaged_large_tensor_count`, `unmanaged_large_tensor_gb` and
+`unmanaged_large_tensor_placement`. Such weights are harmless when their
+module never runs, such as an unused vision tower behind a text-only prompt,
+but a component that executes them needs either this route or the separate
+`resident_unmanaged_parameters=True` opt-in, which keeps them on the execution
+device for the whole attachment. Neither choice is a general memory or speed
+claim; compare them on the target model.
+
 ## Validation
 
 The public CUDA contract is `tests/test_linear_convolution_cuda.py`, enabled

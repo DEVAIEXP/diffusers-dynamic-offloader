@@ -567,6 +567,10 @@ class DynamicOffloadConfig:
     execution_mode: str = "plan"
     linear_runtime_strategy: str = "functional"
     linear_convolution_offload: bool = False
+    # Opt-in: in linear_runtime, place parameters/buffers of non-target modules
+    # that exceed the small-tensor threshold on the execution device. Without
+    # it they stay on the offload device and are only reported.
+    resident_unmanaged_parameters: bool = False
     vmm_resident_weight_budget_gb: float = 0.0
     vmm_staging_buffer_gb: float = 0.625
     vmm_windows_file_read_chunk_mb: int = 2
@@ -654,6 +658,10 @@ class DynamicOffloadConfig:
     def __post_init__(self):
         if type(self.show_recovery_warns) is not bool:
             raise ValueError("show_recovery_warns must be a boolean")
+        if type(self.resident_unmanaged_parameters) is not bool:
+            raise ValueError("resident_unmanaged_parameters must be a boolean")
+        if self.resident_unmanaged_parameters and self.execution_mode != "linear_runtime":
+            raise ValueError("resident_unmanaged_parameters is only available in linear_runtime")
         if self.linear_convolution_offload:
             if self.execution_mode != "linear_runtime":
                 raise ValueError("Convolution offload is only available in linear_runtime")
@@ -751,6 +759,7 @@ class DynamicOffloadSettings:
             "dynamic_offload_pin_weight_budget_ratio": config.pin_weight_budget_ratio,
             "dynamic_offload_pin_weight_selection": config.pin_weight_selection,
             "dynamic_offload_small_tensor_threshold_kb": config.small_tensor_threshold_bytes // 1024,
+            "dynamic_offload_resident_unmanaged_parameters": config.resident_unmanaged_parameters,
             "dynamic_offload_resident_module_budget_gb": config.resident_module_budget_gb,
             "dynamic_offload_resident_module_patterns": config.resident_module_patterns,
             "dynamic_offload_resident_module_selection": config.resident_module_selection,
@@ -1430,6 +1439,10 @@ class DynamicOffloadHook(ModelHook):
             self.state.add_setup("select_resident_modules", time.perf_counter() - start, selected_bytes)
             self.state.planner_decisions["selected_resident_module_gb"] = round(selected_bytes / 1024**3, 4)
 
+        # Large local tensors of modules the linear runtime neither streams nor
+        # keeps resident (for example dense convolutions without
+        # linear_convolution_offload).
+        unmanaged_tensors: list[torch.Tensor] = []
         for module_name, submodule in module.named_modules():
             if module_name == "":
                 continue
@@ -1484,6 +1497,9 @@ class DynamicOffloadHook(ModelHook):
                 self._patch_embedding(submodule)
             else:
                 self._move_small_local_tensors_to_device(submodule)
+                unmanaged_tensors.extend(self._large_local_tensors(submodule))
+
+        self._place_unmanaged_large_tensors(unmanaged_tensors)
 
         if self.config.pin_cpu_memory and modules_to_pin and not self._skip_pin_weights:
             start = time.perf_counter()
@@ -2674,6 +2690,37 @@ class DynamicOffloadHook(ModelHook):
             self.state.add_setup("small_buffers_to_device", time.perf_counter() - start, tensor_bytes)
             moved_bytes += tensor_bytes
         return moved_bytes
+
+    def _large_local_tensors(self, module: nn.Module) -> list[torch.Tensor]:
+        """Local parameters/buffers above the small-tensor threshold, which no route manages."""
+        return [
+            tensor
+            for tensor in (*module.parameters(recurse=False), *module.buffers(recurse=False))
+            if _tensor_size_bytes(tensor.data) > self.config.small_tensor_threshold_bytes
+        ]
+
+    def _place_unmanaged_large_tensors(self, tensors: list[torch.Tensor]) -> None:
+        """Report unmanaged large tensors; move them only with the explicit opt-in.
+
+        Unused submodules (for example a vision tower behind a text-only prompt)
+        can legitimately keep such weights on the offload device, so the default
+        only records them instead of refusing the component.
+        """
+        total_bytes = sum(_tensor_size_bytes(tensor.data) for tensor in tensors)
+        decisions = self.state.planner_decisions
+        decisions["unmanaged_large_tensor_count"] = len(tensors)
+        decisions["unmanaged_large_tensor_gb"] = round(total_bytes / 1024**3, 4)
+        resident = self.config.resident_unmanaged_parameters and bool(tensors)
+        decisions["unmanaged_large_tensor_placement"] = (
+            "none" if not tensors else "execution_device" if resident else "offload_device"
+        )
+        if not resident:
+            return
+        start = time.perf_counter()
+        for tensor in tensors:
+            if tensor.device != self.execution_device:
+                tensor.data = tensor.data.to(self.execution_device)
+        self.state.add_setup("unmanaged_large_tensors_to_device", time.perf_counter() - start, total_bytes)
 
     def _pin_linear_weights(self, linears: list[tuple[str, nn.Module]]) -> int:
         pinned_bytes = 0

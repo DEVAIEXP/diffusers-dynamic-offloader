@@ -98,6 +98,13 @@ class DynamicOffloadMetrics:
                 f"total_gb={state.get('total_gb', 0):.4f}"
             )
             planner = state.get("planner_decisions", {})
+            if planner.get("unmanaged_large_tensor_count"):
+                lines.append(
+                    "  unmanaged_large_tensors="
+                    f"{planner['unmanaged_large_tensor_count']} "
+                    f"gib={planner.get('unmanaged_large_tensor_gb', 0):.4f} "
+                    f"placement={planner.get('unmanaged_large_tensor_placement', 'unavailable')}"
+                )
             if "sdnq_pin_parameter_budget_bytes" in planner:
                 pinning = state.get("sdnq_parameter_pinning", {})
                 lines.append(

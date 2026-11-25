@@ -24,6 +24,13 @@ These are the public runner selections registered by
 | `linear` | `warm_process` | `warm_process` | `linear_runtime` for supported dense modules | Reuse within one process; compare repeated generations separately |
 | `vmm` | `auto` | `vmm_fast` | `vmm_fast_runtime` | VMM Fast: native weight arena and retained-source transport |
 | `vmm` | `nvme_baseline` | `nvme_baseline` | `vmm_runtime` | Experimental storage-backed alternative |
+| `linear` | `off` | `off` | None: no offload hooks | Resident: each component moves whole to the GPU, as with plain Diffusers. Use it when the component fits |
+
+`off` installs no DDO runtime, pinning or hooks: `enable_offload()` resolves the
+`none` route and moves the module to the execution device once. It is the
+no-offload control, comparable to running official Diffusers without offload.
+Choose between resident and offloaded routes from measurements of the target
+workload, not from model size alone.
 
 For example, `--ddo-backend vmm --ddo-preset auto` selects **VMM Fast**.
 `vmm_fast` is the resolved name, not a preset argument accepted by the VMM CLI.
@@ -46,7 +53,7 @@ component route:
 | --- | --- | --- |
 | `diffusers_offload_compat` | Official Diffusers block-level group offload | Official hooks through the DDO interface |
 | `diffusers_leaf_offload_compat` | Official Diffusers leaf-level group offload | Fine-grained official hooks and backend-preserving controls |
-| `off` | No offload hooks; the high-level API moves the component to the execution device | Resident execution when it fits |
+| `off` | No offload hooks; the high-level API moves the component to the execution device | Resident execution when it fits; see the backend table above |
 
 Compatibility hooks are not `linear_runtime`. `resolve_dynamic_offload_backend()`
 selects a family/configuration; `enable_offload()` resolves the actual component

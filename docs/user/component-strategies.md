@@ -23,6 +23,50 @@ no-stream host calls. Native preset settings must come from the native setup;
 the policy does not install an allocator or bypass fresh-process bootstrap.
 It does not make WSL/native Linux VAE execution validated.
 
+## Component policy resolution
+
+Presets and environment variables describe policies per component name, for
+example `DDO_TEXT_ENCODER_GROUP_OFFLOAD` or the VAE leaf policy. For one
+component, `enable_offload()` resolves each policy value in this order:
+
+1. `component_policies` in the settings, by exact component name.
+2. Environment variables, then preset values, for the exact name
+   (`DDO_<COMPONENT>_*`, with the `DDO_RUNNER_<COMPONENT>_*` alias).
+3. With `component_policy_patterns=True` only: the same lookups for the
+   component's name family.
+4. The caller's default.
+
+Name families follow the Diffusers `ComponentsManager` name patterns. The
+family comes from the name the pipeline declares, never from the class:
+
+| Component name | Family | Examples |
+| --- | --- | --- |
+| `text_encoder*` | `text_encoder` | `text_encoder`, `text_encoder_2` |
+| `*vae` | `vae` | `vae`, `audio_vae` |
+| Any other name | `transformer` (the denoiser policy) | `unet`, `transformer_ref`, `controlnet` |
+
+Without the option, a name that no preset key covers resolves to the caller's
+default. With a compatibility preset that can mean a resident component instead
+of the intended offload hooks, so enable pattern matching for pipelines whose
+component names differ from `text_encoder`, `transformer` and `vae`. It is off by
+default because it can change routes that existing applications measured, such
+as an `audio_vae` that would start using the VAE leaf policy.
+
+Every report records the resolution in the configuration field
+`dynamic_offload_component_policy`: the component name, whether an explicit
+policy exists, whether pattern matching was on, the family and the policy
+prefixes that were searched.
+
+```python
+from diffusers_dynamic_offloader import DynamicOffloadSettings, enable_offload
+
+settings = DynamicOffloadSettings.from_env(
+    execution_device="cuda:0", default_preset="one_shot_fast",
+    component_policy_patterns=True,
+)
+result = enable_offload(text_encoder_2, settings=settings, component="text_encoder_2")
+```
+
 ## Minimal application calls
 
 ```python

@@ -101,6 +101,7 @@ control has CPU contract coverage, not a new installed-wheel GPU acceptance.
 | `disable_pin_on_wsl` | Whether WSL should disable pinned CPU memory automatically. |
 | `running_on_wsl` | Whether the current process was detected as WSL. |
 | `component_policies` | Per-component route overrides. |
+| `component_policy_patterns` | Opt-in name-family matching for preset and environment component policies (`DDO_COMPONENT_POLICY_PATTERNS`, default off). See [component strategies](component-strategies.md#component-policy-resolution). |
 
 ## DynamicOffloadConfig
 

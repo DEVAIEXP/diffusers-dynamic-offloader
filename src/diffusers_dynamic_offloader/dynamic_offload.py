@@ -685,6 +685,9 @@ class DynamicOffloadSettings:
     disable_pin_on_wsl: bool
     running_on_wsl: bool
     component_policies: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    # Opt-in: preset/environment component policies also match by name family
+    # (text_encoder*, *vae, any other component as the denoiser).
+    component_policy_patterns: bool = False
 
     @property
     def execution_mode(self) -> str:
@@ -767,6 +770,7 @@ class DynamicOffloadSettings:
             "dynamic_offload_show_profile": config.show_profile,
             "dynamic_offload_show_recovery_warns": config.show_recovery_warns,
             "dynamic_offload_component_policies": dict(self.component_policies),
+            "dynamic_offload_component_policy_patterns": self.component_policy_patterns,
         }
 
     @classmethod
@@ -989,6 +993,8 @@ class DynamicOffloadApplyResult:
     def metrics_snapshot(self, *, collect_completed=False, execution_timing=None) -> DynamicOffloadMetrics:
         """Return a runner-neutral telemetry snapshot without exposing hook internals."""
         configuration = self.settings.as_metrics() if self.settings is not None else {}
+        if "component_policy" in self.event_payload:
+            configuration["dynamic_offload_component_policy"] = dict(self.event_payload["component_policy"])
         runtime: dict[str, Any] = {}
         if self.hook is not None:
             if collect_completed:
@@ -3046,6 +3052,7 @@ def load_dynamic_offload_settings_from_env(
     environ: Mapping[str, str] | None = None,
     default_preset: str = "",
     component_policies: Mapping[str, Mapping[str, Any]] | None = None,
+    component_policy_patterns: bool | None = None,
 ) -> DynamicOffloadSettings:
     env = os.environ if environ is None else environ
     is_wsl = is_wsl_environment() if running_on_wsl is None else running_on_wsl
@@ -3168,6 +3175,11 @@ def load_dynamic_offload_settings_from_env(
         disable_pin_on_wsl=disable_pin_on_wsl,
         running_on_wsl=is_wsl,
         component_policies=component_policies or {},
+        component_policy_patterns=(
+            _parse_bool_value(dynamic_offload_env_value("DDO_COMPONENT_POLICY_PATTERNS", "0", env))
+            if component_policy_patterns is None
+            else bool(component_policy_patterns)
+        ),
     )
 
 
@@ -3190,6 +3202,43 @@ def apply_dynamic_offload(module: nn.Module, config: DynamicOffloadConfig | None
 
 def _component_prefix(component: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", component.upper()).strip("_") or "MODEL"
+
+
+def component_policy_family(component: str) -> str:
+    """Name family used by component policy patterns, like ComponentsManager name patterns.
+
+    ``text_encoder*`` components use the text-encoder policy, ``*vae`` components
+    use the VAE policy and every other component uses the denoiser
+    (``transformer``) policy. The family comes from the component name declared
+    by the pipeline, never from its class.
+    """
+    name = component.lower()
+    if name.startswith("text_encoder"):
+        return "text_encoder"
+    if name.endswith("vae"):
+        return "vae"
+    return "transformer"
+
+
+def _component_policy_prefixes(settings: DynamicOffloadSettings, component: str) -> tuple[str, ...]:
+    prefix = _component_prefix(component)
+    if not settings.component_policy_patterns:
+        return (prefix,)
+    family = _component_prefix(component_policy_family(component))
+    return (prefix,) if family == prefix else (prefix, family)
+
+
+def component_policy_report(settings: DynamicOffloadSettings, component: str) -> dict[str, Any]:
+    """Describe which policy keys a component resolves through, for public reports."""
+    explicit = bool(_component_policy(settings, component))
+    prefixes = _component_policy_prefixes(settings, component)
+    return {
+        "component": component,
+        "explicit_component_policy": explicit,
+        "pattern_matching": settings.component_policy_patterns,
+        "policy_family": component_policy_family(component) if settings.component_policy_patterns else None,
+        "policy_prefixes": list(prefixes),
+    }
 
 
 def _component_policy(settings: DynamicOffloadSettings, component: str) -> Mapping[str, Any]:
@@ -3234,14 +3283,23 @@ def _component_preset_value(
     if policy_item is not None:
         return str(policy_item)
 
-    prefix = _component_prefix(component)
-    for candidate in (f"DDO_{prefix}_{name}", f"DDO_RUNNER_{prefix}_{name}"):
-        value = settings.preset_value(candidate, "", environ)
-        if value != "":
-            return value
+    # The exact component name wins; with pattern matching its name family follows.
+    prefixes = _component_policy_prefixes(settings, component)
+    for prefix in prefixes:
+        for candidate in (f"DDO_{prefix}_{name}", f"DDO_RUNNER_{prefix}_{name}"):
+            value = settings.preset_value(candidate, "", environ)
+            if value != "":
+                return value
     if allow_preset_policy:
-        preset_policy = _PRESET_COMPONENT_POLICIES.get(settings.effective_preset, {}).get(component.lower(), {})
-        return str(preset_policy.get(name, default))
+        component_policies = _PRESET_COMPONENT_POLICIES.get(settings.effective_preset, {})
+        keys = [component.lower()]
+        if settings.component_policy_patterns and component_policy_family(component) not in keys:
+            keys.append(component_policy_family(component))
+        for key in keys:
+            preset_policy = component_policies.get(key, {})
+            if name in preset_policy:
+                return str(preset_policy[name])
+        return default
     return default
 
 
@@ -3438,6 +3496,7 @@ def enable_offload(
         )
         if quantized_backend_payload:
             result.event_payload["quantized_backend"] = quantized_backend_payload
+        result.event_payload["component_policy"] = component_policy_report(settings, component)
         return DynamicOffloadApplyResult(
             module=result.module,
             hook=None,
@@ -3461,6 +3520,7 @@ def enable_offload(
             **config_overrides,
         )
         result.route = "dynamic_offload"
+        result.event_payload["component_policy"] = component_policy_report(settings, component)
         return result
 
     if route_value != "none":
@@ -3469,7 +3529,7 @@ def enable_offload(
             "Valid values: auto, dynamic_offload, linear_convolution, diffusers_group_offload, none."
         )
 
-    event_payload: dict[str, Any] = {}
+    event_payload: dict[str, Any] = {"component_policy": component_policy_report(settings, component)}
     should_move = True
     if apply_hook:
         move_start = time.perf_counter()

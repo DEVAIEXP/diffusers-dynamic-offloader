@@ -70,8 +70,39 @@ class NestedComponent(Component):
         return self.head(value) * self.scale
 
 
+class Stage(torch.nn.Module):
+    """A list item holding an inner list; its own norm is used before the children."""
+
+    def __init__(self):
+        super().__init__()
+        self.norm = torch.nn.LayerNorm(32, dtype=torch.bfloat16)
+        self.blocks = torch.nn.ModuleList([Block() for _ in range(4)])
+
+    def forward(self, value):
+        value = self.norm(value)
+        for block in self.blocks:
+            value = block(value)
+        return value
+
+
+class NestedListComponent(Component):
+    """UNet-like nesting: each stage dominates and splits into its inner blocks."""
+
+    def __init__(self):
+        super().__init__()
+        del self.blocks
+        self.stages = torch.nn.ModuleList([Stage(), Stage()])
+
+    def forward(self, ids):
+        value = self.embedding(ids)
+        for stage in self.stages:
+            value = stage(value)
+        return self.head(value) * self.scale
+
+
 def _run_component_gate(error_type, tmp_path, *, component_type=Component,
-                        expected_groups=9, interruption_path="blocks.0"):
+                        expected_groups=9, interruption_path="blocks.0", expected_units=None,
+                        expected_geometry="flat_list", expected_lifetime_groups=0):
     if os.name != "nt" or not torch.cuda.is_available():
         pytest.skip("Windows CUDA required")
     assert os.environ.get("DDO_VMM_LIBRARY_PATH"), "Select the isolated lifecycle OFF library"
@@ -121,7 +152,11 @@ def _run_component_gate(error_type, tmp_path, *, component_type=Component,
                 assert stats["fast_cpu_source_bindings"] == 0
                 assert stats["fast_file_backed_bindings"] == expected_groups
                 assert report["runtime"]["component_ownership"]["buffer_bytes"] == 2
-                assert report["runtime"]["component_ownership"]["execution_units"] == (5 if expected_groups == 12 else 4)
+                ownership = report["runtime"]["component_ownership"]
+                assert ownership["execution_units"] == (
+                    expected_units if expected_units is not None else 5 if expected_groups == 12 else 4)
+                assert ownership["execution_unit_geometry"] == expected_geometry
+                assert ownership.get("component_lifetime_parameter_groups", 0) == expected_lifetime_groups
                 assert report["runtime"]["completion_collection"]["tickets_after"] == 0
                 assert stats["fast_source_cache_transfer_owned_events"] == 0
                 assert stats["fast_source_cache_committed_bytes"] <= 64 * 2**20
@@ -165,3 +200,12 @@ def test_component_shared_weights_norms_buffers_reuse_cancel_unload(error_type, 
 def test_nested_parameter_parent_numerical_reuse_interrupt_unload(error_type, tmp_path):
     _run_component_gate(error_type, tmp_path, component_type=NestedComponent,
                         expected_groups=12, interruption_path="projector")
+
+
+@pytest.mark.vmm
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+def test_nested_list_geometry_split_parent_resident_reuse_interrupt_unload(error_type, tmp_path):
+    # 1 shared embedding/head group + 2 stages x (parent norm 2 + 4 blocks x 4).
+    _run_component_gate(error_type, tmp_path, component_type=NestedListComponent,
+                        expected_groups=37, interruption_path="stages.1.blocks.2", expected_units=10,
+                        expected_geometry="nested_list", expected_lifetime_groups=4)

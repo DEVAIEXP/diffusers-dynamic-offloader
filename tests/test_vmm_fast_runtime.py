@@ -59,7 +59,9 @@ def test_vmm_fast_uses_file_descriptors_without_retaining_cpu_weights(tmp_path: 
         assert stats["fast_file_uploads"] == 2
         assert stats["fast_shard_read_bytes"] == weight_bytes + bias.numel() * bias.element_size()
         assert stats["fast_dma_enqueue_bytes"] == weight_bytes + bias.numel() * bias.element_size()
-        assert stats["fast_compute_wait_events"] == 2
+        # Weight and bias upload in one native batch and share its ready
+        # token; an execution unit waits once per distinct token.
+        assert stats["fast_compute_wait_events"] == 1
         assert hook._vmm_staging_pool is not None
         # A short forward need not visit every slot in the two-slot ring.
         assert any(event is not None for event in hook._vmm_staging_pool._ready_events)

@@ -28,3 +28,15 @@ def test_transport_capacities_are_part_of_the_identity():
                         vmm_source_cache_gb=24.625, vmm_source_registered_gb=24.625)
         settings.update(change)
         assert context(**settings)["transport"] != base["transport"], change
+
+
+def test_unit_geometry_version_is_part_of_the_identity(monkeypatch):
+    from diffusers_dynamic_offloader import profiles
+
+    monkeypatch.setattr(profiles, "_vmm_unit_geometry_identity", lambda: 2)
+    nested = context()
+    monkeypatch.setattr(profiles, "_vmm_unit_geometry_identity", lambda: None)
+    flat_only = context()
+    assert nested["unit_geometry"] == 2 and flat_only["unit_geometry"] is None
+    assert {k: v for k, v in nested.items() if k != "unit_geometry"} == {
+        k: v for k, v in flat_only.items() if k != "unit_geometry"}

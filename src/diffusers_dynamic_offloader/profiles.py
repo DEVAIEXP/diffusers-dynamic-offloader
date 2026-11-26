@@ -205,6 +205,18 @@ def _native_library_identity() -> str | None:
         return None
 
 
+def _vmm_unit_geometry_identity() -> int | None:
+    """Execution-unit geometry version of the installed allocator, or None.
+
+    Allocators before the versioned geometry report None (flat lists only).
+    """
+    try:
+        from ddo_vmm_allocator.execution_unit_geometry import GEOMETRY_VERSION
+    except Exception:
+        return None
+    return GEOMETRY_VERSION
+
+
 def _vmm_machine_identity(config) -> dict[str, Any]:
     """Machine part of a VMM residency profile identity (model + RAM/VRAM).
 
@@ -500,10 +512,12 @@ class _NamedProfile:
         if config.execution_mode == "vmm_fast_runtime":
             if not isinstance(component, str) or not component.strip():
                 raise ValueError("VMM profile component must be a non-empty string.")
-            # Residency profile identity: model, component, unit level and the
-            # machine's RAM/VRAM and native artifact; own file prefix.
+            # Residency profile identity: model, component, unit level and
+            # geometry, and the machine's RAM/VRAM and native artifact; own
+            # file prefix. Unit geometry sets the measured floor and ceiling.
             self.context.update(identity_version=VMM_PROFILE_IDENTITY_VERSION, runtime="vmm",
-                                component=component, unit_level=config.vmm_execution_unit_level)
+                                component=component, unit_level=config.vmm_execution_unit_level,
+                                unit_geometry=_vmm_unit_geometry_identity())
             if config.profile_name:
                 self.context.update(_vmm_machine_identity(config))
                 self.context.update(_vmm_transport_identity(config))

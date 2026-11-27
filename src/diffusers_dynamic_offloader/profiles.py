@@ -151,7 +151,7 @@ class _CudaPeakSampler:
         return self.peak_bytes
 
 
-VMM_RESIDENCY_OBSERVATION_SCHEMA_VERSION = 1
+VMM_RESIDENCY_OBSERVATION_SCHEMA_VERSION = 2  # 2: structural_floor_bytes
 
 
 def _total_system_ram_bytes() -> int | None:
@@ -263,6 +263,12 @@ def recommend_vmm_resident_budget(observation: Mapping[str, Any], margin_bytes: 
         return None
     floor = (vmm_structural_floor_bytes(slots, page, slots=1, persistent_bytes=persistent)
              if slots else VMM_FLOOR_ARENA_HEADROOM_BYTES)
+    # The attach floor is the budget a floor build actually runs at. Without
+    # native transport the observed slot capacity is 0, and the arena headroom
+    # alone would save a floor that was never measured.
+    structural = observation.get("structural_floor_bytes")
+    if type(structural) is int and structural > floor:
+        floor = structural
     non_weight = max(0, peak - weights)
     available = budget - margin_bytes - non_weight
     virtual = observation.get("arena_virtual_bytes")
@@ -424,9 +430,15 @@ class _VmmResidencySampler:
             value = stats.get(name)
             return int(value) if isinstance(value, (int, float)) else None
 
+        structural_floor = getattr(self.hook, "vmm_structural_floor_bytes", None)
         return {
             "schema_version": VMM_RESIDENCY_OBSERVATION_SCHEMA_VERSION,
             "execution_slots_bytes": stat("fast_execution_buffer_capacity_bytes"),
+            # The floor DDO sized at attach (two execution slots plus arena
+            # headroom), known on every transport; the execution buffer above is
+            # 0 without native transport (file-slice routes fault units in).
+            "structural_floor_bytes": (structural_floor if type(structural_floor) is int and structural_floor > 0
+                                       else None),
             **({"component_lifetime_capacity_bytes": stat("fast_component_lifetime_capacity_bytes")}
                if "fast_component_lifetime_capacity_bytes" in stats else {}),
             "page_bytes": stat("fast_page_bytes"),

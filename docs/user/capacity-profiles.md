@@ -167,6 +167,12 @@ refused during calibration. Without a usable profile, VMM Fast starts at the
 structural floor. The protected `nvme_baseline` uses a fixed budget, not this
 calibration.
 
+The saved floor is the structural floor DDO sized at the floor build's
+attachment (two execution slots at the unit level plus arena headroom), on every
+weight transport. A saved budget below the structural floor of the current
+attachment is raised to that floor, with a `vmm_profile_floor_correction`
+planner decision; rebuild such a profile.
+
 On Windows, DDO can reduce a saved budget to the current local GPU budget at
 attachment, without raising it or going below the structural minimum.
 A profile does not guarantee that a changed workload or system state fits;

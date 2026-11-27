@@ -598,7 +598,7 @@ intended for text encoders after its own CUDA validation.
 | `floor_forward_seconds`, `ceiling_forward_seconds`, `steady_forward_seconds` | Device-synchronized steady forward times of the floor and ceiling builds (seconds). |
 | `gain_seconds`, `noise_seconds` | Steady forward time saved at the ceiling, and the larger steady spread (max - min) of the two builds that it must exceed. |
 | `gain_per_gib`, `min_gain_per_gib` | Measured speedup per extra GiB (fraction of the floor forward time) and the threshold. |
-| `floor_budget_bytes`, `ceiling_budget_bytes` | Structural floor and hardware ceiling compared by the two builds. |
+| `floor_budget_bytes`, `ceiling_budget_bytes` | Structural floor and hardware ceiling compared by the two builds. The floor is the attach structural floor of the floor build (observation `structural_floor_bytes`, schema 2) on every transport; `execution_slots_bytes` is 0 without native transport. A use run raises a saved budget below the current structural floor to it and records `vmm_profile_floor_correction` (`saved_bytes`, `applied_bytes`, `reason`) in the planner decisions. |
 | `path` | Saved profile file of a build. |
 
 The runner may merge this payload into its own run tracker, but it must not

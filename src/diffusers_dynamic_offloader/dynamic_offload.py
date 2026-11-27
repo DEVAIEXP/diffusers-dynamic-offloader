@@ -1160,6 +1160,8 @@ class DynamicOffloadHook(ModelHook):
         self.vmm_resident_weight_budget_bytes = int(
             max(0.0, float(config.vmm_resident_weight_budget_gb)) * 1024**3
         )
+        # Set at VMM attach when a structural floor is computed (see _prepare_vmm_fast_runtime).
+        self.vmm_structural_floor_bytes: int | None = None
         self.vmm_staging_buffer_bytes = int(max(0.0, float(config.vmm_staging_buffer_gb)) * 1024**3)
         self._vmm_store = None
         self._vmm_fast_store = None
@@ -1645,8 +1647,11 @@ class DynamicOffloadHook(ModelHook):
                 device_budget = int(library.windows_memory_info(self.execution_device.index or 0).local_budget_bytes)
             except Exception:
                 device_budget = None
+        floors = [value for value in (self.config._profile_floor_bytes,
+                                      getattr(self, "vmm_structural_floor_bytes", None))
+                  if isinstance(value, int) and value > 0]
         check = recheck_vmm_profile_budget(
-            self.vmm_resident_weight_budget_bytes, self.config._profile_floor_bytes,
+            self.vmm_resident_weight_budget_bytes, max(floors) if floors else None,
             self.config._profile_non_weight_peak_bytes, int(self.config.vmm_profile_margin_gb * 1024**3),
             device_budget)
         self.state.planner_decisions["vmm_profile_budget_check"] = check
@@ -1655,6 +1660,28 @@ class DynamicOffloadHook(ModelHook):
                   f"{check['applied_bytes'] / 1024**3:.3f} GiB ({check['status']}): the device budget is "
                   f"{device_budget / 1024**3:.3f} GiB now.")
             self.vmm_resident_weight_budget_bytes = int(check["applied_bytes"])
+
+    def _vmm_structural_floor_bytes(self, module: nn.Module) -> int:
+        """Smallest residency budget the native arena admits for ``module`` (no allocation)."""
+        from ddo_vmm_allocator.model_arena_adapter import estimate_execution_slot_bytes
+        from .profiles import vmm_structural_floor_bytes
+
+        # Page-aware: native admission page-aligns each slot and needs a free page.
+        page = int(self.config.vmm_page_mb) * 1024**2 or None
+        if self.config.vmm_component_tensor_ownership:
+            from .profiles import vmm_component_structural_floor
+
+            floor, geometry = vmm_component_structural_floor(
+                module, getattr(module, "_ddo_safetensor_slices", None),
+                float8_weight_only=self.config.vmm_float8_weight_only,
+                buffer_limit_bytes=self.config.vmm_component_buffer_limit_mb * 1024**2,
+                page_bytes=page)
+            self.state.planner_decisions["vmm_structural_floor_geometry"] = geometry
+            return floor
+        slot = estimate_execution_slot_bytes(module, self.config.vmm_module_pattern)
+        if slot <= 0:
+            raise ValueError("vmm_fast_runtime found no execution unit to size the structural floor")
+        return vmm_structural_floor_bytes(slot, page)
 
     def _prepare_vmm_fast_runtime(self, module: nn.Module) -> None:
         """Attach the single native model-address arena used by ``vmm_fast``.
@@ -1686,31 +1713,33 @@ class DynamicOffloadHook(ModelHook):
             raise RuntimeError("vmm_fast_runtime requires ddo-vmm-allocator") from error
         # Unit discovery (auxiliary layout and attachment) reads this setting.
         configure_experimental_execution_unit_level(self.config.vmm_execution_unit_level)
+        # The structural floor (two execution slots at this unit level plus arena
+        # headroom) sizes a run without a budget and bounds a saved profile budget
+        # from below. A profile build records it, so its saved floor is the budget
+        # the floor build actually ran at; an explicit budget stays authoritative.
+        self.vmm_structural_floor_bytes = None
+        if self.vmm_resident_weight_budget_bytes <= 0 or self.config._profile_budget_applied:
+            self.vmm_structural_floor_bytes = self._vmm_structural_floor_bytes(module)
+            self.state.planner_decisions["vmm_structural_floor_bytes"] = self.vmm_structural_floor_bytes
         if self.vmm_resident_weight_budget_bytes <= 0:
-            # No explicit budget and no saved profile: the structural floor
-            # (two execution slots at this unit level plus arena headroom).
-            from ddo_vmm_allocator.model_arena_adapter import estimate_execution_slot_bytes
-            from .profiles import vmm_structural_floor_bytes
-
-            # Page-aware: native admission page-aligns each slot and needs a free page.
-            page = int(self.config.vmm_page_mb) * 1024**2 or None
-            if self.config.vmm_component_tensor_ownership:
-                from .profiles import vmm_component_structural_floor
-
-                self.vmm_resident_weight_budget_bytes, geometry = vmm_component_structural_floor(
-                    module, getattr(module, "_ddo_safetensor_slices", None),
-                    float8_weight_only=self.config.vmm_float8_weight_only,
-                    buffer_limit_bytes=self.config.vmm_component_buffer_limit_mb * 1024**2,
-                    page_bytes=page)
-                self.state.planner_decisions["vmm_structural_floor_geometry"] = geometry
-            else:
-                slot = estimate_execution_slot_bytes(module, self.config.vmm_module_pattern)
-                if slot <= 0:
-                    raise ValueError("vmm_fast_runtime found no execution unit to size the structural floor")
-                self.vmm_resident_weight_budget_bytes = vmm_structural_floor_bytes(slot, page)
+            self.vmm_resident_weight_budget_bytes = self.vmm_structural_floor_bytes
             budget_source = "structural_floor"
         else:
             budget_source = "profile" if self.config._profile_budget_applied else "configured"
+            if (self.config._profile_budget_applied
+                    and self.vmm_resident_weight_budget_bytes < self.vmm_structural_floor_bytes):
+                # A profile saved before its build recorded the attach floor can
+                # hold a floor below it (the observed slot capacity was 0); that
+                # budget was never measured, so run at the floor the build ran at.
+                self.state.planner_decisions["vmm_profile_floor_correction"] = {
+                    "saved_bytes": self.vmm_resident_weight_budget_bytes,
+                    "applied_bytes": self.vmm_structural_floor_bytes,
+                    "reason": "saved_budget_below_structural_floor"}
+                print(f"[dynamic-offload] VMM profile budget "
+                      f"{self.vmm_resident_weight_budget_bytes / 1024**3:.3f} GiB is below the structural floor "
+                      f"{self.vmm_structural_floor_bytes / 1024**3:.3f} GiB; running at the floor "
+                      "(rebuild the profile to record it).")
+                self.vmm_resident_weight_budget_bytes = self.vmm_structural_floor_bytes
         self.state.planner_decisions["vmm_resident_weight_budget_source"] = budget_source
         if not isinstance(self.config.vmm_source_dispatcher, bool):
             raise ValueError("vmm_source_dispatcher must be a bool")

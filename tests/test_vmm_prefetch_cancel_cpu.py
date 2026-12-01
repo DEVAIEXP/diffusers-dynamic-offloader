@@ -96,3 +96,36 @@ def test_later_cancel_failure_does_not_reopen_earlier_completed_unit():
     adapter._cancel_gpu_prefetches()
     assert released == state.tensors + second.tensors
     assert adapter.store._runtime_stats["gpu_prefetch_cancelled_units"] == 2
+
+
+def test_capacity_refusal_releases_lookahead_kept_across_a_unit_outside_the_plan():
+    adapter, state, released, waits = make_adapter()
+    attempts = []
+
+    def fault(bindings):
+        attempts.append(state.prefetched)
+        if state.prefetched:
+            raise NativeVmmError("resident capacity exhausted")
+        return [None for _ in bindings]
+
+    adapter.store.fault_and_copy_group_if_needed = fault
+    adapter.store._debug_faults = False
+    outside = [object()]
+    assert adapter._fault_execution_unit_with_capacity_retry(outside) == [None]
+    # The consumer outranks speculation: look-ahead is released, then the fault succeeds.
+    assert attempts == [True, False]
+    assert not state.prefetched and released == state.tensors
+    assert adapter.store._runtime_stats["gpu_prefetch_cancelled_units"] == 1
+
+
+def test_capacity_refusal_without_lookahead_or_pending_unpins_still_raises():
+    adapter, state, released, waits = make_adapter()
+    state.prefetched = False
+
+    def fault(bindings):
+        raise NativeVmmError("resident capacity exhausted")
+
+    adapter.store.fault_and_copy_group_if_needed = fault
+    adapter.store._debug_faults = False
+    with pytest.raises(NativeVmmError, match="resident capacity"):
+        adapter._fault_execution_unit_with_capacity_retry([object()])

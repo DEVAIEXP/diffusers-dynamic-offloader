@@ -1,3 +1,4 @@
+from collections import defaultdict
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -50,6 +51,7 @@ def fake_adapter(layout, monkeypatch):
         view_setup=lambda spans: nullcontext(), virtual_bytes=layout.payload_bytes, page_bytes=512,
         _streaming_enabled=False, _native_shard_transport=SimpleNamespace(prepare_sources=lambda units: None),
         _source_stats={"file_backed_bindings": 0, "file_backed_bytes": 0},
+        _runtime_stats=defaultdict(int), capture_windows_memory_sample=lambda label: None,
     )
     adapter = ComponentArenaAdapter(store)
     # No simulated CUDA claim: these fakes replace view/copy/event boundaries.
@@ -135,10 +137,57 @@ def test_publication_connects_one_binding_to_multiple_units_without_cpu_loader_r
     assert adapter.store._source_stats["file_backed_bindings"] == 9
     assert all(not isinstance(binding.source, torch.Tensor) for unit in installed for binding in unit.tensors)
     torch.testing.assert_close(root(torch.tensor([0, 4])), expected)
+    assert adapter.store._runtime_stats["execution_plan_passes"] == 1
     adapter.close()
     assert root.embedding.weight is root.head.weight
     assert all(parameter.device.type == "meta" for parameter in root.parameters())
     assert root.scale.device.type == "meta"
+
+
+def test_list_units_form_the_lookahead_plan_and_nested_units_learn_their_order(tmp_path, monkeypatch):
+    root, layout = prepared(tmp_path)
+    assert layout.planned_unit_names() == ["blocks.0", "blocks.1"]
+    assert layout.snapshot()["lookahead"] is True
+    adapter, installed = fake_adapter(layout, monkeypatch)
+    with patch("torch.cuda.init", side_effect=AssertionError("CUDA")):
+        adapter.attach_component(layout)
+    queue = adapter._execution_queue
+    assert [unit.module_name for unit in queue.states] == ["blocks.0", "blocks.1"]
+    assert not queue.learn  # whole outermost list items: enumeration order is the call order
+    adapter.close()
+
+    class Nested(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList([torch.nn.Linear(3, 3), torch.nn.Linear(3, 3)])
+
+    nested = Nested().eval()
+    path = tmp_path / "nested.safetensors"
+    save_file({name: value.detach() for name, value in nested.named_parameters()}, str(path))
+    _attach_safetensor_file_slices(nested, [path])
+    nested_layout = discover_component_layout(nested, nested._ddo_safetensor_slices, buffer_limit_bytes=0)
+    nested_layout = type(nested_layout)(**{**nested_layout.__dict__,
+                                           "units": tuple((f"outer.0.{name}", module, indices)
+                                                          for name, module, indices in nested_layout.units)})
+    adapter, _ = fake_adapter(nested_layout, monkeypatch)
+    with patch("torch.cuda.init", side_effect=AssertionError("CUDA")):
+        adapter.attach_component(nested_layout)
+    assert adapter._execution_queue.learn  # units inside a list item: the first pass records the call order
+    adapter.close()
+    nested._ddo_safetensor_slices.close()
+
+
+def test_unbounded_pass_restarts_plan_after_complete_pass():
+    from ddo_vmm_allocator.model_arena_adapter import _ObservedExecutionQueue
+
+    units = [_ModuleBinding(f"blocks.{index}", None, [], {}) for index in range(3)]
+    queue = _ObservedExecutionQueue(list(units))
+    assert [queue.consume(unit) for unit in units] == [units[1], units[2], None]
+    # No enclosing call delimits passes (decode entry): the first unit restarts the plan.
+    assert queue.consume(units[0]) is units[1] and queue.valid
+    learning = _ObservedExecutionQueue([units[1], units[0], units[2]], learn=True)
+    assert all(learning.consume(unit) is None for unit in units)  # first pass records
+    assert learning.consume(units[0]) is units[1] and learning.learned
 
 
 def test_buffer_ceiling_and_missing_sources_fail_before_mutation(tmp_path):
@@ -295,7 +344,7 @@ def test_component_boundary_fences_interrupt_resumes_and_restores_forward(error_
 
     root = Interruptible()
     store = SimpleNamespace(_native_shard_transport=None, _device_ordinal=0,
-                            fault_and_copy_group_if_needed=lambda bindings: [], _runtime_stats={})
+                            fault_and_copy_group_if_needed=lambda bindings: [], _runtime_stats=defaultdict(int))
     adapter = ModelArenaModuleAdapter(store)
     state = _ModuleBinding("unit", root, [], {}, guard_reentry=True)
     records = []

@@ -135,7 +135,9 @@ def test_non_windows_discovery_never_loads_the_windows_dll(tmp_path, platform):
     dll = tmp_path / "build" / "Release" / "ddo_vmm.dll"
     dll.parent.mkdir(parents=True)
     dll.touch()
+    # Isolate from an allocator package installed in the test environment itself.
     with patch("ddo_vmm_bootstrap._default_allocator_root", return_value=tmp_path), \
+            patch("ddo_vmm_bootstrap._installed_allocator_root", return_value=None), \
             patch("ddo_vmm_bootstrap.sys.platform", platform), \
             patch("ddo_vmm_bootstrap.sys.modules", {}), \
             patch("ddo_vmm_bootstrap.subprocess.run") as run:

@@ -7,7 +7,6 @@ from unittest.mock import patch
 import torch
 
 from diffusers_dynamic_offloader import inspect_vmm_component
-from ddo_vmm_allocator.model_arena_adapter import _discover_linear_layout
 
 
 class CapacityInspectionTests(unittest.TestCase):
@@ -32,17 +31,16 @@ class CapacityInspectionTests(unittest.TestCase):
              patch("torch.Tensor.to", side_effect=AssertionError("copy")):
             report = inspect_vmm_component(root, component="text_encoder")
         layout = report.as_dict()["setup"]["capacity_inspection"]
-        self.assertEqual(layout["selected_aligned_payload_bytes"], _discover_linear_layout(root, ".*")[2])
-        self.assertEqual(layout["selected_module_count"], 2)
+        self.assertEqual(layout["selected_aligned_payload_bytes"], 1038)
+        self.assertEqual(layout["selected_module_count"], 4)
         self.assertEqual(layout["unique_parameter_bytes"], 294)
-        self.assertEqual(layout["selected_unique_parameter_bytes"], 266)
-        self.assertEqual(layout["nonselected_unique_parameter_bytes"], 182)
-        self.assertEqual(layout["shared_selected_nonselected_bytes"], 154)
+        self.assertEqual(layout["selected_unique_parameter_bytes"], 294)
+        self.assertEqual(layout["nonselected_unique_parameter_bytes"], 0)
+        self.assertEqual(layout["shared_selected_nonselected_bytes"], 0)
         self.assertEqual(layout["unique_buffer_bytes"], 40)
         tied = next(group for group in layout["parameters"] if "head.weight" in group["names"])
-        self.assertEqual(tied["nonselected_names"], ["embedding.weight"])
-        self.assertEqual(tied["selected_names"], ["head.weight"])
-        self.assertEqual(layout["selected_modules"][0]["execution_unit"], "blocks.0")
+        self.assertEqual(tied["nonselected_names"], [])
+        self.assertEqual(tied["selected_names"], ["embedding.weight", "head.weight"])
         self.assertIn("not execution support", report.format_profile())
         json.dumps(report.as_dict())
 
@@ -63,8 +61,8 @@ class CapacityInspectionTests(unittest.TestCase):
         root = self.model()
         report = inspect_vmm_component(root, module_pattern=r"^blocks$").as_dict()
         layout = report["setup"]["capacity_inspection"]
-        self.assertEqual(layout["selected_module_count"], 1)
-        self.assertEqual(layout["selected_aligned_payload_bytes"], _discover_linear_layout(root, r"^blocks$")[2])
+        self.assertEqual(layout["selected_module_count"], 2)
+        self.assertEqual(layout["selected_unique_parameter_bytes"], 140)
         self.assertEqual(layout["shared_selected_nonselected_bytes"], 0)
 
     def test_empty_selection_and_root_linear(self):
@@ -96,6 +94,6 @@ class CapacityInspectionTests(unittest.TestCase):
             root.first = torch.nn.Linear(3, 2, bias=False)
             root.second = root.first
         layout = inspect_vmm_component(root).as_dict()["setup"]["capacity_inspection"]
-        self.assertEqual(layout["selected_module_count"], 1)
-        self.assertEqual(layout["parameters"][0]["nonselected_names"], ["second.weight"])
-        self.assertEqual(layout["shared_selected_nonselected_bytes"], 24)
+        self.assertEqual(layout["selected_module_count"], 2)
+        self.assertEqual(layout["parameters"][0]["nonselected_names"], [])
+        self.assertEqual(layout["shared_selected_nonselected_bytes"], 0)

@@ -117,9 +117,11 @@ No native encoder support is implied by a successful loader metadata report.
 
 `inspect_vmm_component(module, component="text_encoder")` returns the public
 `DynamicOffloadMetrics` report, route `vmm_capacity_inspection`. It uses the
-allocator's exact attachment selector without CUDA, DLL loading, tensor copies,
+allocator's parameter-owner metadata without CUDA, DLL loading, tensor copies,
 source binding or profile-file writes. CPU or `meta` modules are sufficient.
-Selection is not execution support, especially for custom/quantized forwards.
+The pattern describes the inspected named scope; loaded-component discovery
+separately validates execution boundaries, sources and resident selection.
+Inspection is not execution support, especially for custom/quantized forwards.
 The allocator package is optional and imported only when inspection is requested.
 
 ```python
@@ -128,13 +130,13 @@ print(report.format_profile())
 payload = report.as_dict()  # JSON-ready; no module/tensor owners retained
 ```
 
-All fields below are under `setup.capacity_inspection`, inspection schema1.
+All fields below are under `setup.capacity_inspection`, inspection schema 2.
 They are collected once at inspection, not runtime VRAM/RAM or a residency budget.
 
 | Field | Unit | Meaning / diagnostic action |
 | --- | --- | --- |
-| `selected_module_count`, `selected_modules` | count / metadata list | Exact dense-Linear selection, class and enclosing execution unit. Verify pattern, not model architecture heuristics. |
-| `selected_aligned_payload_bytes` | bytes | Attachment-layout payload including alignment and each selected binding; not physical backing or source-cache capacity. |
+| `selected_module_count`, `selected_modules` | count / metadata list | Parameter-owning modules in the named scope, including aliases, embeddings and normalization layers. |
+| `selected_aligned_payload_bytes` | bytes | Aligned identity-unique parameter payload in the inspected scope, before resident selection. Not an execution-slot size, physical backing or source-cache capacity. |
 | `unique_parameter_bytes` | bytes | Parameters deduplicated by object identity; different Parameters sharing storage are counted separately. |
 | `selected_unique_parameter_bytes` | bytes | Identity-unique parameters with at least one selected owner. Does not imply all owners are covered. |
 | `nonselected_unique_parameter_bytes` | bytes | Parameters with nonselected owners. Requires placement/lifecycle work before full-component support. |
@@ -1031,20 +1033,6 @@ Missing or zero device activity is not evidence of zero GPU work. CUDA kernels,
 runtime events and host operators may overlap; do not subtract their aggregate
 durations from step time to claim driver paging. The normal allocator/residency
 policy and protected runtimes are unchanged by this diagnostic feature.
-
-## Execution auxiliary ownership candidate
-
-`runtime.execution_auxiliary_ownership` is present only for the opt-in native
-execution auxiliary adapter. Its `schema_version` is 1. `parameter_groups` is
-the count of identity-unique auxiliary Parameter groups attached; `parameter_bytes`
-is their unaligned payload in bytes, sampled at attachment. Neither is GPU
-residency or driver usage. `budget_policy="existing_native_ceiling"` records that
-these bytes enter existing native admission; `residency_cache=false` records that
-no additional Python residency cache exists. Use native aligned slot/capacity
-and transfer counters to diagnose actual admission and materialization.
-`preserved_small_tensor_threshold_bytes` is the unchanged existing DDO small
-placement threshold, in bytes; it is not a new residency ceiling. These metrics describe ownership, not performance acceptance. See
-[validation](../developer/validation.md) for scope.
 
 ## Opt-in partial metrics journal
 

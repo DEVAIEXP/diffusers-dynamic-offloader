@@ -64,7 +64,8 @@ def test_build_records_the_hook_attach_floor(tmp_path, monkeypatch):
 
 @pytest.fixture
 def before_native_attach(monkeypatch):
-    import ddo_vmm_allocator.model_arena_adapter as adapter
+    import ddo_vmm_allocator.component_arena_adapter as adapter
+    import diffusers_dynamic_offloader.profiles as profiles
     import diffusers_dynamic_offloader.vmm_model_arena as arena
 
     class BeforeNativeAttach(RuntimeError):
@@ -74,7 +75,9 @@ def before_native_attach(monkeypatch):
         raise BeforeNativeAttach("CPU boundary before loading native allocator")
 
     monkeypatch.setattr(arena, "_load_native_allocator", stop)
-    monkeypatch.setattr(adapter, "estimate_execution_slot_bytes", lambda *a: 400 * MIB)
+    monkeypatch.setattr(adapter, "discover_component_layout", lambda *a, **k: None)
+    monkeypatch.setattr(profiles, "vmm_component_structural_floor", lambda *a, **k: (
+        864 * MIB, {"layout": "component", "floor_bytes": 864 * MIB}))
     return BeforeNativeAttach
 
 
@@ -82,6 +85,7 @@ def prepared_hook(before_native_attach, budget_gb, *, from_profile):
     from diffusers_dynamic_offloader.dynamic_offload import DynamicOffloadHook
 
     config = DynamicOffloadConfig(execution_mode="vmm_fast_runtime", execution_device="cuda",
+                                  vmm_native_transport=True,
                                   vmm_resident_weight_budget_gb=budget_gb, vmm_staging_buffer_gb=4 / 1024)
     if from_profile:
         config = replace(config, _profile_budget_applied=True, _profile_floor_bytes=64 * MIB)

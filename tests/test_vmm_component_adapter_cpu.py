@@ -10,14 +10,16 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from ddo_vmm_allocator.component_arena_adapter import ComponentArenaAdapter, discover_component_layout
+from ddo_vmm_allocator.component_arena_adapter import ComponentArenaAdapter, discover_component_layout, attach_vmm_fast
 from ddo_vmm_allocator.model_arena_adapter import (
     ModelArenaError, ModelArenaModuleAdapter, _ModuleBinding,
-    _component_output_borrows_weights, attach_model_linear_modules,
+    _component_output_borrows_weights,
 )
 from diffusers_dynamic_offloader import add_dynamic_offload_arguments, resolve_dynamic_offload_backend
 from diffusers_dynamic_offloader import DynamicOffloadApplyResult, DynamicOffloadConfig, DynamicOffloadHook
 from diffusers_dynamic_offloader.dynamic_offload import _attach_safetensor_file_slices
+
+
 
 
 class Model(torch.nn.Module):
@@ -42,7 +44,8 @@ def prepared(tmp_path):
     path = tmp_path / "weights.safetensors"
     save_file({name: value.detach() for name, value in root.named_parameters()}, str(path))
     _attach_safetensor_file_slices(root, [path])
-    layout = discover_component_layout(root, root._ddo_safetensor_slices, buffer_limit_bytes=1024)
+    layout = discover_component_layout(root, root._ddo_safetensor_slices, buffer_limit_bytes=1024,
+                                      unit_level="block")
     return root, layout
 
 
@@ -71,6 +74,16 @@ def test_generic_layout_includes_norms_and_shared_native_range_once(tmp_path):
     assert layout.units[0][2] == layout.units[1][2]
     assert len(layout.units[2][2]) == 4  # Linear and normalization.
     assert layout.buffer_bytes == 4
+
+
+def test_geometry_is_scoped_to_each_component_attachment(tmp_path):
+    root, block = prepared(tmp_path)
+    child = discover_component_layout(root, root._ddo_safetensor_slices,
+                                      buffer_limit_bytes=1024, unit_level="block_child")
+    repeated = discover_component_layout(root, root._ddo_safetensor_slices,
+                                         buffer_limit_bytes=1024, unit_level="block")
+    assert block.snapshot() == repeated.snapshot()
+    assert child.capacity_snapshot()["execution_slot_payload_bytes"] > 0
 
 
 @pytest.mark.parametrize("dimensions", [1, 2, 3])
@@ -132,7 +145,7 @@ def test_publication_connects_one_binding_to_multiple_units_without_cpu_loader_r
     assert old() is None
     assert root.embedding.weight is root.head.weight
     assert installed[0].tensors[0] is installed[1].tensors[0]
-    assert all(unit.guard_reentry and unit.prefetch_next is None for unit in installed)
+    assert all(unit.guard_reentry for unit in installed)
     assert report.attached_tensors == 9
     assert adapter.store._source_stats["file_backed_bindings"] == 9
     assert all(not isinstance(binding.source, torch.Tensor) for unit in installed for binding in unit.tensors)
@@ -200,7 +213,7 @@ def test_buffer_ceiling_and_missing_sources_fail_before_mutation(tmp_path):
     assert root.embedding.weight is root.head.weight is original
 
 
-def test_overlapping_parameter_owner_units_are_refused(tmp_path):
+def test_root_parameters_are_bounded_lifetime_state_outside_child_units(tmp_path):
     root, _ = prepared(tmp_path)
     root.register_parameter("direct", torch.nn.Parameter(torch.ones(2)))
     path = tmp_path / "overlap.safetensors"
@@ -208,8 +221,11 @@ def test_overlapping_parameter_owner_units_are_refused(tmp_path):
     root._ddo_safetensor_slices.close()
     del root._ddo_safetensor_slices
     _attach_safetensor_file_slices(root, [path])
-    with pytest.raises(ValueError, match="overlapping"):
-        discover_component_layout(root, root._ddo_safetensor_slices, buffer_limit_bytes=1024)
+    layout = discover_component_layout(root, root._ddo_safetensor_slices, buffer_limit_bytes=1024)
+    assert [group.owners[0][2][0] for group, _ in layout.component_lifetime_parameters] == ["direct"]
+    assert "" not in [name for name, _, _ in layout.units]
+    with pytest.raises(ValueError, match="root state and buffers exceed"):
+        discover_component_layout(root, root._ddo_safetensor_slices, buffer_limit_bytes=4)
 
 
 def test_parameter_parent_encloses_child_units_without_architecture_conditions(tmp_path):
@@ -258,29 +274,29 @@ def test_active_execution_unit_blocks_close_without_removing_ownership(tmp_path,
     adapter.close()
 
 
-def test_component_dispatch_does_not_enter_legacy_discovery(monkeypatch):
+def test_component_dispatch_uses_single_native_entry(monkeypatch):
     import ddo_vmm_allocator.component_arena_adapter as component
     calls = []
     monkeypatch.setattr(component, "attach_component_parameters", lambda *args, **kwargs: calls.append(kwargs) or ("report", "store"))
-    assert attach_model_linear_modules(torch.nn.Linear(2, 2), None, module_pattern=".*",
-                                      resident_budget_bytes=1024, component_tensor_ownership=True) == ("report", "store")
+    assert attach_vmm_fast(torch.nn.Linear(2, 2), None, module_pattern=".*",
+                           resident_budget_bytes=1024) == ("report", "store")
     assert calls[0]["resident_budget_bytes"] == 1024
-    with pytest.raises(ValueError, match="full-component selection"):
-        attach_model_linear_modules(None, None, module_pattern="blocks", resident_budget_bytes=1024,
-                                    component_tensor_ownership=True)
+    assert calls[0]["auto_resident_auxiliaries"] is True
 
 
-def test_public_arguments_remain_opt_in_and_protected_routes_reject_ownership():
+
+def test_native_route_is_automatic_and_obsolete_controls_are_rejected():
     parser = add_dynamic_offload_arguments(argparse.ArgumentParser())
-    default = resolve_dynamic_offload_backend().build_config_from_args(parser.parse_args([]))
-    assert not default.vmm_component_tensor_ownership
-    args = parser.parse_args(["--ddo-backend", "vmm", "--ddo-vmm-component-tensor-ownership",
-                              "--ddo-vmm-native-transport", "--ddo-vmm-component-buffer-limit-mb", "1"])
-    config = resolve_dynamic_offload_backend("vmm").build_config_from_args(args)
-    assert config.vmm_component_tensor_ownership and config.vmm_native_transport
-    for backend, preset in (("linear", "auto"), ("vmm", "nvme_baseline")):
-        with pytest.raises(ValueError, match="exclusive"):
-            resolve_dynamic_offload_backend(backend, preset).build_config(vmm_component_tensor_ownership=True)
+    for name in ("vmm_component_tensor_ownership", "vmm_execution_auxiliary_ownership"):
+        for value in (False, True):
+            with pytest.raises(TypeError, match=name):
+                DynamicOffloadConfig(**{name: value})
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--ddo-" + name.replace("_", "-")])
+    for backend, preset, native in (("linear", "auto", False), ("vmm", "nvme_baseline", False), ("vmm", "auto", True)):
+        config = resolve_dynamic_offload_backend(backend, preset).build_config()
+        assert config.vmm_native_transport is native
+
 
 
 def test_component_gate_explicit_route_bypasses_encoder_group_preset(monkeypatch):
@@ -288,7 +304,7 @@ def test_component_gate_explicit_route_bypasses_encoder_group_preset(monkeypatch
 
     root = Model().eval()
     config = DynamicOffloadConfig(execution_mode="vmm_fast_runtime",
-                                 vmm_component_tensor_ownership=True, vmm_native_transport=True)
+                                 vmm_native_transport=True)
     calls = []
     def dynamic(module, **kwargs):
         calls.append(kwargs)
@@ -392,9 +408,29 @@ def test_loaded_component_preflight_is_public_detached_and_cuda_free(tmp_path):
 
 
 def test_component_auxiliary_placement_is_owned_by_adapter_not_legacy_copy_loop(monkeypatch):
-    hook = DynamicOffloadHook(DynamicOffloadConfig(vmm_component_tensor_ownership=True))
-    monkeypatch.setattr(hook, "_move_root_local_tensors_to_device", lambda root: pytest.fail("legacy copy loop"))
-    hook._prepare_vmm_fast_auxiliary_tensors(torch.nn.Linear(3, 2))
+    hook = DynamicOffloadHook(DynamicOffloadConfig())
+    assert not hasattr(hook, "_prepare_vmm_fast_auxiliary_tensors")
+
+
+@pytest.mark.parametrize("float8", [False, True])
+def test_single_entry_forwards_pattern_level_and_page_without_native_calls(monkeypatch, float8):
+    import ddo_vmm_allocator.component_arena_adapter as component
+    import ddo_vmm_allocator.quantized_arena_adapter as quantized
+
+    calls = []
+    def attach(root, library, **kwargs):
+        calls.append((root, library, kwargs))
+        return "report", "store"
+    monkeypatch.setattr(component, "attach_component_parameters", attach)
+    monkeypatch.setattr(quantized, "attach_float8_component_parameters", attach)
+    with patch.object(torch.cuda, "_lazy_init", side_effect=AssertionError("CUDA forbidden")):
+        assert component.attach_vmm_fast("model", "library", module_pattern=r"blocks\.\d+$",
+                                        unit_level="block_child", page_size_bytes=32 * 1024**2,
+                                        float8_weight_only=float8) == ("report", "store")
+    assert calls == [("model", "library", {"component_buffer_limit_bytes": 1024**2,
+                       "module_pattern": r"blocks\.\d+$", "unit_level": "block_child",
+                       "page_size_bytes": 32 * 1024**2,
+                       **({"auto_resident_auxiliaries": True} if not float8 else {})})]
 
 
 def test_training_mode_is_refused_before_native_placement(tmp_path):

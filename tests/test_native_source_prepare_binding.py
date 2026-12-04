@@ -134,6 +134,7 @@ def test_actual_optional_exports_do_not_initialize_cuda():
 
 
 def test_source_startup_failure_cleans_up_after_view_scope_exits(monkeypatch):
+    import ddo_vmm_allocator.component_arena_adapter as component
     calls = []
     @contextmanager
     def setup(_spans):
@@ -142,15 +143,17 @@ def test_source_startup_failure_cleans_up_after_view_scope_exits(monkeypatch):
             yield
         finally:
             calls.append("view-exit")
-    def fail(_units):
+    store = SimpleNamespace(view_setup=setup, close=lambda: calls.append("store-close"))
+    def fail(self, layout):
+        with self.store.view_setup(()):
+            pass
         calls.append("source-start")
         raise RuntimeError("startup failed")
-    store = SimpleNamespace(view_setup=setup,
-        _native_shard_transport=SimpleNamespace(prepare_sources=fail),
-        close=lambda: calls.append("store-close"))
-    adapter = ModelArenaModuleAdapter(store)
-    monkeypatch.setattr(adapter, "_attach_linear_modules", lambda *args, **kwargs: "report")
-    monkeypatch.setattr(adapter, "close", lambda: calls.append("hooks-close"))
+    monkeypatch.setattr(component, "discover_component_layout", lambda *a, **k: SimpleNamespace(payload_bytes=1))
+    monkeypatch.setattr(component, "_component_lifetime_store_kwargs", lambda layout, library, kwargs: (kwargs, 0))
+    monkeypatch.setattr(component, "ModelArenaWeightStore", lambda *a, **k: store)
+    monkeypatch.setattr(component.ComponentArenaAdapter, "attach_component", fail)
+    monkeypatch.setattr(component.ComponentArenaAdapter, "close", lambda self: calls.append("hooks-close"))
     with pytest.raises(RuntimeError, match="startup failed"):
-        adapter.attach_linear_modules(None, ".*", _layout=((), {}, 1))
+        component.attach_vmm_fast(None, None, native_transport_slot_size_bytes=1)
     assert calls == ["view-enter", "view-exit", "source-start", "hooks-close", "store-close"]

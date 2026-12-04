@@ -11,7 +11,6 @@ from pathlib import Path
 
 def validate_float8_native_config(config):
     if (config.execution_mode != "vmm_fast_runtime" or not config.vmm_native_transport
-            or not config.vmm_component_tensor_ownership or config.vmm_execution_auxiliary_ownership
             or config.vmm_module_pattern != ".*" or not math.isfinite(config.vmm_source_cache_gb)
             or config.vmm_source_cache_gb <= 0):
         raise ValueError("FP8 weight-only requires native fast VMM, persistent source cache and full component ownership")

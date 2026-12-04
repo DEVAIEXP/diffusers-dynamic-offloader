@@ -22,5 +22,12 @@ def test_environment_selects_execution_unit_level(value, expected):
 
 
 def test_supported_levels_match_the_allocator_adapter():
-    adapter = pytest.importorskip("ddo_vmm_allocator.model_arena_adapter")
-    assert runtime.VMM_EXECUTION_UNIT_LEVELS == adapter._EXECUTION_UNIT_LEVELS
+    from ddo_vmm_allocator.component_arena_adapter import discover_component_layout
+    from types import SimpleNamespace
+    import torch
+
+    root = torch.nn.ModuleList([torch.nn.Linear(2, 2)]).eval()
+    for level in runtime.VMM_EXECUTION_UNIT_LEVELS:
+        layout = discover_component_layout(root, SimpleNamespace(lookup=lambda source: ("metadata-only", 0)),
+                                          buffer_limit_bytes=1024, unit_level=level)
+        assert layout.units

@@ -28,7 +28,7 @@ _PROFILE_PREFIX = "ddo-capacity-v1"
 # VMM residency profiles use their own identity and file prefix so a linear
 # profile with the same name can never be selected for the native route.
 _VMM_PROFILE_PREFIX = "ddo-vmm-residency-v1"
-VMM_PROFILE_IDENTITY_VERSION = 5
+VMM_PROFILE_IDENTITY_VERSION = 7
 
 
 def _vmm_transport_identity(config) -> dict[str, Any]:
@@ -70,18 +70,22 @@ def vmm_structural_floor_bytes(slot_bytes: int, page_bytes: int | None, *, slots
 
 
 def vmm_component_structural_floor(module, file_slices, *, float8_weight_only=False,
-                                   buffer_limit_bytes=1024**2, page_bytes=None):
+                                   buffer_limit_bytes=1024**2, page_bytes=None,
+                                   module_pattern=".*", unit_level=None):
     """Size the attachment's component geometry without native allocation or tensor copies."""
     if float8_weight_only:
         from ddo_vmm_allocator.quantized_arena_adapter import discover_float8_component_layout
 
         layout, composites = discover_float8_component_layout(
-            module, file_slices, buffer_limit_bytes=buffer_limit_bytes)
+            module, file_slices, buffer_limit_bytes=buffer_limit_bytes,
+            module_pattern=module_pattern, unit_level=unit_level)
         del composites
     else:
         from ddo_vmm_allocator.component_arena_adapter import discover_component_layout
 
-        layout = discover_component_layout(module, file_slices, buffer_limit_bytes=buffer_limit_bytes)
+        layout = discover_component_layout(module, file_slices, buffer_limit_bytes=buffer_limit_bytes,
+                                          module_pattern=module_pattern, unit_level=unit_level,
+                                          auto_resident_auxiliaries=True)
     slot = layout.capacity_snapshot()["execution_slot_payload_bytes"]
     persistent = 0
     for group, _descriptor in layout.component_lifetime_parameters:
@@ -92,7 +96,9 @@ def vmm_component_structural_floor(module, file_slices, *, float8_weight_only=Fa
     # Return detached sizes only; do not retain loaded CPU tensor owners.
     return floor, {"layout": "float8_component" if float8_weight_only else "component",
                    "execution_slot_payload_bytes": slot, "execution_slots": 2,
-                   "component_lifetime_payload_bytes": persistent, "floor_bytes": floor}
+                   "component_lifetime_payload_bytes": persistent, "floor_bytes": floor,
+                   **({"resident_selection": layout.resident_selection}
+                      if getattr(layout, "resident_selection", None) is not None else {})}
 _SDNQ_DEFAULT_RESIDENT_CEILING_GB = 6.0
 _SDNQ_PROBE_MIN_SAFE_BUDGET_GB = 2.0
 
@@ -107,12 +113,12 @@ def inspect_vmm_component(module, *, component: str = "model", module_pattern: s
 
     if not isinstance(component, str) or not component.strip():
         raise ValueError("component must be a nonempty string")
-    from ddo_vmm_allocator import inspect_model_linear_layout
+    from ddo_vmm_allocator.component_arena_adapter import inspect_component_layout
 
     return DynamicOffloadMetrics(
         route="vmm_capacity_inspection",
         configuration={"component": component, "module_pattern": module_pattern},
-        setup={"capacity_inspection": inspect_model_linear_layout(module, module_pattern)},
+        setup={"capacity_inspection": inspect_component_layout(module, module_pattern)},
     )
 
 
@@ -431,8 +437,11 @@ class _VmmResidencySampler:
             return int(value) if isinstance(value, (int, float)) else None
 
         structural_floor = getattr(self.hook, "vmm_structural_floor_bytes", None)
+        adapter = getattr(self.hook, "_vmm_fast_adapter", None)
+        selection = getattr(adapter, "component_report", {}).get("resident_selection")
         return {
             "schema_version": VMM_RESIDENCY_OBSERVATION_SCHEMA_VERSION,
+            **({"resident_selection": selection} if selection is not None else {}),
             "execution_slots_bytes": stat("fast_execution_buffer_capacity_bytes"),
             # The floor DDO sized at attach (two execution slots plus arena
             # headroom), known on every transport; the execution buffer above is
@@ -529,6 +538,7 @@ class _NamedProfile:
             # file prefix. Unit geometry sets the measured floor and ceiling.
             self.context.update(identity_version=VMM_PROFILE_IDENTITY_VERSION, runtime="vmm",
                                 component=component, unit_level=config.vmm_execution_unit_level,
+                                module_pattern=config.vmm_module_pattern, page_mb=config.vmm_page_mb,
                                 unit_geometry=_vmm_unit_geometry_identity())
             if config.profile_name:
                 self.context.update(_vmm_machine_identity(config))
@@ -546,6 +556,15 @@ class _NamedProfile:
     def attach_hook(self, hook) -> None:
         """Associate the applied runtime so a VMM profile can take a snapshot."""
         self._vmm_hook = hook
+        if (self.config.execution_mode == "vmm_fast_runtime" and self.config.profile_name
+                and not self.config.build_profile and self.report.get("status") == "applied"):
+            saved_selection = (self.report.get("vmm_residency") or {}).get("resident_selection")
+            adapter = getattr(hook, "_vmm_fast_adapter", None)
+            observed_selection = getattr(adapter, "component_report", {}).get("resident_selection")
+            if saved_selection != observed_selection:
+                self.report["resident_selection_check"] = "mismatch"
+                raise ValueError("VMM resident selection differs from the saved profile; rebuild it.")
+            self.report["resident_selection_check"] = "match" if saved_selection is not None else "not-applicable"
         if (self.config.execution_mode == "vmm_fast_runtime" and self.config.profile_name
                 and not self.config.build_profile and isinstance(self._module, torch.nn.Module)):
             saved = (self.report.get("vmm_residency") or {}).get("input_shapes")
@@ -712,6 +731,8 @@ class _NamedProfile:
         steady = observation.get("steady_forward_seconds")
         if self._vmm_build_stage == "ceiling":
             pending = self._vmm_pending or {}
+            if observation.get("resident_selection") != pending.get("resident_selection"):
+                raise ValueError("VMM resident selection changed between profile builds; rebuild it.")
             if _json_value(observation.get("input_shapes")) != _json_value(pending.get("input_shapes")):
                 self.report.update(build_result="shape_mismatch between the two builds; rebuild from the floor",
                                    shape_check="mismatch")
@@ -739,7 +760,8 @@ class _NamedProfile:
             chosen = decision.pop("budget_bytes")
             return {**{key: pending[key] for key in ("fit_class", "floor_budget_bytes", "ceiling_budget_bytes",
                                                      "device_budget_bytes",
-                                                     "non_weight_peak_bytes", "margin_bytes", "input_shapes")
+                                                     "non_weight_peak_bytes", "margin_bytes", "input_shapes",
+                                                     "resident_selection")
                        if key in pending},
                     **decision, "ceiling_peak_usage_bytes": peak, "vmm_build_stage": "final",
                     "build_min_device_budget_bytes": budget,
@@ -754,7 +776,9 @@ class _NamedProfile:
                 "floor_forward_seconds": steady, "floor_forward_spread_seconds": spread,
                 "device_budget_bytes": ceiling_info["device_budget_bytes"],
                 "non_weight_peak_bytes": ceiling_info["non_weight_peak_bytes"], "margin_bytes": margin,
-                "min_gain_per_gib": threshold, "input_shapes": observation.get("input_shapes")}
+                "min_gain_per_gib": threshold, "input_shapes": observation.get("input_shapes"),
+                **({"resident_selection": observation["resident_selection"]}
+                   if "resident_selection" in observation else {})}
         virtual = observation.get("arena_virtual_bytes")
         if isinstance(virtual, int) and virtual > 0 and ceiling >= floor + virtual:
             final = {"decision": "whole_model", "reason": "model_fits_under_the_ceiling", "budget": ceiling}

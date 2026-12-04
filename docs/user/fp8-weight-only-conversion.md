@@ -83,9 +83,7 @@ from diffusers_dynamic_offloader import from_pretrained_with_dynamic_offload
 fp8_config = replace(
     existing_native_config,
     vmm_float8_weight_only=True,
-    vmm_component_tensor_ownership=True,
     vmm_module_pattern=".*",
-    vmm_execution_auxiliary_ownership=False,
     profile_name=None,
     build_profile=False,
 )

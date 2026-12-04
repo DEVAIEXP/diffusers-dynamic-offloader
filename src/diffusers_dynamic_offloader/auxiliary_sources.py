@@ -141,7 +141,7 @@ def detach_auxiliary_cpu_sources(result, *, enabled=False, max_copy_bytes=16 * 1
         required = ("faults", "execution_plan_passes")
         if any(stats.get(key) != 0 for key in required):
             raise ValueError("Residual source detachment requires no started execution")
-        if hook.config.vmm_component_tensor_ownership:
+        if getattr(getattr(hook, "_vmm_fast_adapter", None), "component_report", None) is not None:
             raise ValueError("Whole-component ownership is outside residual CPU detachment scope")
         protected = _protected_native_cpu_intervals(hook, stats)
         host_before = _host_snapshot()

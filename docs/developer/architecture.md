@@ -136,6 +136,14 @@ Boxes 15 and 16 apply to the native fast route only.
 
 ## Native weight loading and transport
 
+`vmm_fast_runtime` uses one component adapter for BF16 and supported saved FP8
+payloads. DDO passes each component's unit geometry explicitly; there is no
+process-wide geometry switch or separate Linear-only VMM Fast adapter. Small
+auxiliary weights selected by the component layout remain resident within the
+same native capacity accounting. Other weights use the native source/ring and
+execution slots. The separate PyTorch linear runtime and NVMe baseline retain
+their own implementations.
+
 The native fast route separates initial component loading from repeated weight
 delivery during inference. `from_pretrained_with_dynamic_offload(...)` associates
 supported tensors with immutable checkpoint slices. `enable_offload(...)` then

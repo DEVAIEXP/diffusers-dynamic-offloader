@@ -199,7 +199,7 @@ are consumed by `DynamicOffloadSettings.from_env(...)`.
 
 | Config field | Default | Environment | Generic DDO CLI / meaning |
 | --- | --- | --- | --- |
-| `vmm_native_transport` | `False` | `DDO_VMM_NATIVE_TRANSPORT` | `--ddo-vmm-native-transport`; native reusable registered-host windows. Source retention also selects this transport. |
+| `vmm_native_transport` | Runtime-dependent | `DDO_VMM_NATIVE_TRANSPORT` | Always `True` in `vmm_fast_runtime`, including cache-off runs: bounded native registered-host windows. Other runtimes keep their own transport. |
 | `vmm_resident_weight_budget_gb` | `0.0` | `DDO_VMM_RESIDENT_WEIGHT_BUDGET_GB` | `--ddo-vmm-resident-weight-budget-gb`; active weight capacity (two execution slots plus the model arena), not complete driver GPU usage. A positive value is authoritative. Omitted or 0 on `vmm/auto`: a saved [VMM residency profile](capacity-profiles.md#vmm-residency-profile) supplies it, otherwise the adapter's structural floor (page-aligned slots, arena headroom and any persistent component state). The CLI helper omits it by default; `vmm/nvme_baseline` keeps 4 GiB when omitted. |
 | `vmm_profile_margin_gb` | `0.25` | Not currently parsed from ENV | Python/config; device-budget margin kept free when a VMM residency profile build recommends the budget. |
 | `vmm_profile_min_gain_per_gib` | `0.02` | Not currently parsed from ENV | Python/config; the second VMM residency build keeps the hardware ceiling only if the steady forward speeds up by at least this fraction of the floor time per extra GiB (2 % per GiB) and by more than the builds' own timing spread; otherwise the floor is saved. Lower it to trade more device memory for small gains. |
@@ -213,7 +213,6 @@ are consumed by `DynamicOffloadSettings.from_env(...)`.
 | `vmm_dxgi_local_headroom_gb` | `0.0` | `DDO_VMM_DXGI_LOCAL_HEADROOM_GB` | Config/ENV; Windows local budget reserve, not a Linux requirement. |
 | `vmm_dxgi_shared_headroom_gb` | `0.0` | `DDO_VMM_DXGI_SHARED_HEADROOM_GB` | Config/ENV; Windows non-local budget reserve, not measured shared-memory usage. |
 | `vmm_dxgi_system_headroom_gb` | `0.0` | `DDO_VMM_DXGI_SYSTEM_HEADROOM_GB` | Config/ENV; Windows system reserve. Linux uses native host/cgroup/process admission instead. |
-| `vmm_component_tensor_ownership` | `False` | Not currently parsed from ENV | `--ddo-vmm-component-tensor-ownership` or Python; opt-in whole-component ownership, native fast only, not automatic encoder support. |
 | `vmm_component_buffer_limit_mb` | `1` | Not currently parsed from ENV | `--ddo-vmm-component-buffer-limit-mb` or Python; explicit once-copied device-buffer payload ceiling, not total GPU usage. |
 | `vmm_native_source_cache_slot_mb` | `0` | `DDO_VMM_NATIVE_SOURCE_CACHE_SLOT_MB` | `--ddo-vmm-native-source-cache-slot-mb`; legacy explicit micro-cache geometry, distinct from large retained-source config. |
 | `vmm_native_source_cache_slots` | `0` | `DDO_VMM_NATIVE_SOURCE_CACHE_SLOTS` | `--ddo-vmm-native-source-cache-slots`; paired with slot size; zero preserves cache-off selection. |

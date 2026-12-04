@@ -62,9 +62,8 @@ def test_vmm_fast_uses_file_descriptors_without_retaining_cpu_weights(tmp_path: 
         # Weight and bias upload in one native batch and share its ready
         # token; an execution unit waits once per distinct token.
         assert stats["fast_compute_wait_events"] == 1
-        assert hook._vmm_staging_pool is not None
-        # A short forward need not visit every slot in the two-slot ring.
-        assert any(event is not None for event in hook._vmm_staging_pool._ready_events)
+        assert hook._vmm_staging_pool is None
+        assert hook._vmm_fast_store._native_shard_transport is not None
     finally:
         remove_dynamic_offload(model)
 

@@ -69,8 +69,7 @@ def weight_ceiling(root_state):
 def config_for(quantized, root_state=False):
     return DynamicOffloadConfig(
         execution_mode="vmm_fast_runtime", execution_device="cuda:0", offload_device="cpu",
-        vmm_float8_weight_only=quantized, vmm_component_tensor_ownership=True,
-        vmm_native_transport=True, vmm_module_pattern=".*", vmm_page_mb=PAGE_BYTES // 1024**2,
+        vmm_float8_weight_only=quantized, vmm_native_transport=True, vmm_module_pattern=".*", vmm_page_mb=PAGE_BYTES // 1024**2,
         vmm_resident_weight_budget_gb=weight_ceiling(root_state) / 1024**3,
         vmm_staging_buffer_gb=HOST_STAGING_BYTES / 1024**3,
         vmm_source_cache_gb=64 / 1024, vmm_source_registered_gb=64 / 1024,

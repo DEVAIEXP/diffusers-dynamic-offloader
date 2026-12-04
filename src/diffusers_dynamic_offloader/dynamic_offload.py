@@ -575,16 +575,13 @@ class DynamicOffloadConfig:
     vmm_staging_buffer_gb: float = 0.625
     vmm_windows_file_read_chunk_mb: int = 2
     vmm_virtual_host_transport: bool = False
-    # Explicitly use native registered-host windows with or without source
-    # retention. The staging budget is total capacity, not capacity per slot.
+    # VMM Fast normalizes this to True, including cache-off runs. Other routes
+    # retain their transport. Staging is total capacity, not capacity per slot.
     vmm_native_transport: bool = False
     vmm_source_cache_gb: float = 0.0
     vmm_source_registered_gb: float = 0.0
     vmm_module_pattern: str = r".*"
-    # Experimental full-component ownership; never changes the default route.
-    vmm_component_tensor_ownership: bool = False
     vmm_float8_weight_only: bool = False
-    vmm_execution_auxiliary_ownership: bool = False
     vmm_component_buffer_limit_mb: int = 1
     vmm_page_mb: int = 0
     # Execution unit granularity of vmm_fast_runtime: "block" fences each
@@ -656,6 +653,8 @@ class DynamicOffloadConfig:
     show_profile: bool = True
 
     def __post_init__(self):
+        if self.execution_mode == "vmm_fast_runtime":
+            object.__setattr__(self, "vmm_native_transport", True)
         if type(self.show_recovery_warns) is not bool:
             raise ValueError("show_recovery_warns must be a boolean")
         if type(self.resident_unmanaged_parameters) is not bool:
@@ -721,9 +720,7 @@ class DynamicOffloadSettings:
             "dynamic_offload_vmm_source_cache_gb": config.vmm_source_cache_gb,
             "dynamic_offload_vmm_source_registered_gb": config.vmm_source_registered_gb,
             "dynamic_offload_vmm_module_pattern": config.vmm_module_pattern,
-            "dynamic_offload_vmm_component_tensor_ownership": config.vmm_component_tensor_ownership,
             "dynamic_offload_vmm_float8_weight_only": config.vmm_float8_weight_only,
-            "dynamic_offload_vmm_execution_auxiliary_ownership": config.vmm_execution_auxiliary_ownership,
             "dynamic_offload_vmm_component_buffer_limit_mb": config.vmm_component_buffer_limit_mb,
             "dynamic_offload_vmm_page_mb": config.vmm_page_mb,
             "dynamic_offload_vmm_execution_unit_level": config.vmm_execution_unit_level,
@@ -1012,9 +1009,6 @@ class DynamicOffloadApplyResult:
             component_report = getattr(getattr(self.hook, "_vmm_fast_adapter", None), "component_report", None)
             if component_report is not None:
                 runtime["component_ownership"] = dict(component_report)
-            auxiliary_report = getattr(getattr(self.hook, "_vmm_fast_adapter", None), "auxiliary_report", None)
-            if auxiliary_report is not None:
-                runtime["execution_auxiliary_ownership"] = dict(auxiliary_report)
         residency = self._profile.residency_report() if self._profile is not None else None
         if residency is not None:
             if self.hook is not None:
@@ -1663,25 +1657,18 @@ class DynamicOffloadHook(ModelHook):
 
     def _vmm_structural_floor_bytes(self, module: nn.Module) -> int:
         """Smallest residency budget the native arena admits for ``module`` (no allocation)."""
-        from ddo_vmm_allocator.model_arena_adapter import estimate_execution_slot_bytes
-        from .profiles import vmm_structural_floor_bytes
+        from .profiles import vmm_component_structural_floor
 
         # Page-aware: native admission page-aligns each slot and needs a free page.
         page = int(self.config.vmm_page_mb) * 1024**2 or None
-        if self.config.vmm_component_tensor_ownership:
-            from .profiles import vmm_component_structural_floor
-
-            floor, geometry = vmm_component_structural_floor(
-                module, getattr(module, "_ddo_safetensor_slices", None),
-                float8_weight_only=self.config.vmm_float8_weight_only,
-                buffer_limit_bytes=self.config.vmm_component_buffer_limit_mb * 1024**2,
-                page_bytes=page)
-            self.state.planner_decisions["vmm_structural_floor_geometry"] = geometry
-            return floor
-        slot = estimate_execution_slot_bytes(module, self.config.vmm_module_pattern)
-        if slot <= 0:
-            raise ValueError("vmm_fast_runtime found no execution unit to size the structural floor")
-        return vmm_structural_floor_bytes(slot, page)
+        floor, geometry = vmm_component_structural_floor(
+            module, getattr(module, "_ddo_safetensor_slices", None),
+            float8_weight_only=self.config.vmm_float8_weight_only,
+            buffer_limit_bytes=self.config.vmm_component_buffer_limit_mb * 1024**2,
+            page_bytes=page, module_pattern=self.config.vmm_module_pattern,
+            unit_level=self.config.vmm_execution_unit_level)
+        self.state.planner_decisions["vmm_structural_floor_geometry"] = geometry
+        return floor
 
     def _prepare_vmm_fast_runtime(self, module: nn.Module) -> None:
         """Attach the single native model-address arena used by ``vmm_fast``.
@@ -1707,12 +1694,6 @@ class DynamicOffloadHook(ModelHook):
         re.compile(self.config.vmm_module_pattern)
         if self.config.vmm_execution_unit_level not in VMM_EXECUTION_UNIT_LEVELS:
             raise ValueError(f"vmm_execution_unit_level must be one of {VMM_EXECUTION_UNIT_LEVELS}")
-        try:
-            from ddo_vmm_allocator.model_arena_adapter import configure_experimental_execution_unit_level
-        except ImportError as error:  # pragma: no cover - same requirement as the attach below.
-            raise RuntimeError("vmm_fast_runtime requires ddo-vmm-allocator") from error
-        # Unit discovery (auxiliary layout and attachment) reads this setting.
-        configure_experimental_execution_unit_level(self.config.vmm_execution_unit_level)
         # The structural floor (two execution slots at this unit level plus arena
         # headroom) sizes a run without a budget and bounds a saved profile budget
         # from below. A profile build records it, so its saved floor is the budget
@@ -1747,34 +1728,10 @@ class DynamicOffloadHook(ModelHook):
 
         # Read when the persistent source cache is created during attachment.
         configure_source_dispatcher(self.config.vmm_source_dispatcher)
-        if self.config.vmm_execution_auxiliary_ownership:
-            if not self.config.vmm_native_transport or self.config.vmm_component_tensor_ownership:
-                raise ValueError("execution auxiliary ownership requires native transport without component ownership")
-            from ddo_vmm_allocator.execution_auxiliary import discover_execution_auxiliary_layout
-
-            discover_execution_auxiliary_layout(module, self.config.vmm_module_pattern,
-                                                getattr(module, "_ddo_safetensor_slices", None),
-                                                small_tensor_threshold_bytes=self.config.small_tensor_threshold_bytes)
-        if self.config.vmm_component_tensor_ownership:
-            if not self.config.vmm_native_transport or self.config.vmm_module_pattern != ".*":
-                raise ValueError("component ownership requires native transport and full-component selection")
-            if type(self.config.vmm_component_buffer_limit_mb) is not int or self.config.vmm_component_buffer_limit_mb < 0:
-                raise ValueError("component buffer limit must be a non-negative integer MiB")
-            if self.config.vmm_float8_weight_only:
-                from ddo_vmm_allocator.quantized_arena_adapter import discover_float8_component_layout
-
-                discover_float8_component_layout(
-                    module, getattr(module, "_ddo_safetensor_slices", None),
-                    buffer_limit_bytes=self.config.vmm_component_buffer_limit_mb * 1024**2)
-            else:
-                from ddo_vmm_allocator.component_arena_adapter import discover_component_layout
-
-                discover_component_layout(
-                    module, getattr(module, "_ddo_safetensor_slices", None),
-                    buffer_limit_bytes=self.config.vmm_component_buffer_limit_mb * 1024**2,
-                )
+        if type(self.config.vmm_component_buffer_limit_mb) is not int or self.config.vmm_component_buffer_limit_mb < 0:
+            raise ValueError("component buffer limit must be a non-negative integer MiB")
         if detect_quantized_backend_modules(module) and not self.config.vmm_float8_weight_only:
-            raise ValueError("vmm_fast_runtime supports only standard dense nn.Linear weights, not quantized backends")
+            raise ValueError("vmm_fast_runtime does not support this quantized backend; preserve its backend-specific runtime")
 
         cache_slot_mb = int(self.config.vmm_native_source_cache_slot_mb)
         cache_slots = int(self.config.vmm_native_source_cache_slots)
@@ -1786,7 +1743,7 @@ class DynamicOffloadHook(ModelHook):
         )
 
         from .vmm_model_arena import _load_native_allocator
-        from .vmm_weight_store import PinnedStagingPool, SafetensorSliceRegistry
+        from .vmm_weight_store import SafetensorSliceRegistry
 
         library, _arena_type = _load_native_allocator(None)
         notification_control = getattr(library, "set_recovery_warns", None)
@@ -1807,7 +1764,7 @@ class DynamicOffloadHook(ModelHook):
                 system_reserve_bytes=int(headrooms[2] * 1024**3),
             )
         try:
-            from ddo_vmm_allocator.model_arena_adapter import attach_model_linear_modules
+            from ddo_vmm_allocator.component_arena_adapter import attach_vmm_fast
         except ImportError as error:  # pragma: no cover - source fallback is covered by _load_native_allocator.
             raise RuntimeError(
                 "vmm_fast_runtime requires ddo-vmm-allocator. Install the submodule package or run from the DDO source tree."
@@ -1816,35 +1773,21 @@ class DynamicOffloadHook(ModelHook):
         self._vmm_file_slices = getattr(module, "_ddo_safetensor_slices", None)
         if self._vmm_file_slices is not None and not isinstance(self._vmm_file_slices, SafetensorSliceRegistry):
             self._vmm_file_slices = None
-        if native_transport_kwargs:
-            self._vmm_staging_pool = None
-        else:
-            self._vmm_staging_pool = PinnedStagingPool(
-                self.vmm_staging_buffer_bytes,
-                registered_virtual_host=self.config.vmm_virtual_host_transport,
-                windows_file_read_chunk_bytes=max(1, int(self.config.vmm_windows_file_read_chunk_mb)) * 1024**2,
-            )
+        self._vmm_staging_pool = None
         file_slice_summary = getattr(module, "_ddo_safetensor_slice_summary", {})
         self.state.add_setup("vmm_fast_native_resources", time.perf_counter() - resources_start)
         start = time.perf_counter()
         ownership_kwargs = dict(
             module_pattern=self.config.vmm_module_pattern,
-            component_tensor_ownership=self.config.vmm_component_tensor_ownership,
-            execution_auxiliary_ownership=self.config.vmm_execution_auxiliary_ownership,
-            execution_auxiliary_small_tensor_threshold_bytes=self.config.small_tensor_threshold_bytes,
+            unit_level=self.config.vmm_execution_unit_level,
+            float8_weight_only=self.config.vmm_float8_weight_only,
             component_buffer_limit_bytes=self.config.vmm_component_buffer_limit_mb * 1024**2)
-        if self.config.vmm_float8_weight_only:
-            from ddo_vmm_allocator.quantized_arena_adapter import attach_float8_component_parameters
-
-            attach_model_linear_modules = attach_float8_component_parameters
-            ownership_kwargs = dict(component_buffer_limit_bytes=self.config.vmm_component_buffer_limit_mb * 1024**2)
-        report, store = attach_model_linear_modules(
+        report, store = attach_vmm_fast(
             module,
             library,
             page_size_bytes=int(self.config.vmm_page_mb) * 1024**2,
             resident_budget_bytes=self.vmm_resident_weight_budget_bytes,
             device_ordinal=self.execution_device.index or 0,
-            staging_pool=self._vmm_staging_pool,
             file_slices=self._vmm_file_slices,
             host_cache_bytes=int(max(0.0, self.config.vmm_host_cache_gb) * 1024**3),
             **ownership_kwargs,
@@ -1901,38 +1844,13 @@ class DynamicOffloadHook(ModelHook):
                 "vmm_safetensor_slices_available": int(file_slice_summary.get("available", 0)),
                 "vmm_fast_attached_modules": report.attached_modules,
                 "vmm_fast_attached_tensors": report.attached_tensors,
-                "vmm_execution_auxiliary_ownership": self.config.vmm_execution_auxiliary_ownership,
                 "vmm_fast_payload_bytes": report.payload_bytes,
                 "vmm_float8_weight_only": self.config.vmm_float8_weight_only,
                 "vmm_fast_virtual_bytes": report.virtual_bytes,
                 "vmm_fast_page_bytes": report.page_bytes,
             }
         )
-        self._prepare_vmm_fast_auxiliary_tensors(module)
 
-    def _prepare_vmm_fast_auxiliary_tensors(self, module: nn.Module) -> None:
-        """Preserve auxiliary placement, but account for previously untimed copies.
-
-        This is exclusive to fast VMM. No new stream, async copy, bulk buffer,
-        residency decision or deferred work is introduced by these timers.
-        """
-        if self.config.vmm_component_tensor_ownership:
-            return  # Component adapter owns every parameter and bounded buffer.
-        self._move_root_local_tensors_to_device(module)
-        for module_name, submodule in module.named_modules():
-            if isinstance(submodule, nn.Linear) and submodule.weight.device.type == "cpu":
-                moved_bytes = sum(
-                    _tensor_size_bytes(tensor)
-                    for tensor in (*submodule.parameters(recurse=True), *submodule.buffers(recurse=True))
-                    if tensor.device != self.execution_device
-                )
-                start = time.perf_counter()
-                self._move_module_tensors_to_execution_device(submodule)
-                self.state.add_setup(
-                    "vmm_fast_auxiliary_linears_to_device", time.perf_counter() - start, moved_bytes,
-                )
-            elif module_name and not isinstance(submodule, nn.Linear):
-                self._move_small_local_tensors_to_device(submodule)
 
     def _register_vmm_execution_groups(self, module: nn.Module) -> None:
         """Lease one sequential execution group at a time when one is discoverable.
@@ -2019,7 +1937,6 @@ class DynamicOffloadHook(ModelHook):
             self.execution_device.index or 0,
             self.vmm_resident_weight_budget_bytes,
             file_slices=self._vmm_file_slices,
-            staging_pool=self._vmm_staging_pool,
             registered_host=self._vmm_host_registry,
         )
         self.state.planner_decisions["vmm_backend"] = "native_cpp_allocator"

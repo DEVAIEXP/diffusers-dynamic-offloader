@@ -32,7 +32,7 @@ def result_for(module):
                            _vmm_file_slices=registry,
                            _vmm_fast_store=SimpleNamespace(runtime_stats=lambda: {
                                "cpu_source_bindings": 0, "faults": 0, "execution_plan_passes": 0}),
-                           config=SimpleNamespace(vmm_component_tensor_ownership=False))
+                           config=SimpleNamespace())
     return DynamicOffloadApplyResult(module=module, hook=hook)
 
 

@@ -194,7 +194,7 @@ def test_explicit_ddo_loader_reconstructs_and_binds_physical_sources(tmp_path, m
     TinyComponent().save_pretrained(source)
     report = tool.convert_component(source, output, model_class=TinyComponent, max_shard_size=max_shard_size)
     config = DynamicOffloadConfig(execution_mode="vmm_fast_runtime", vmm_native_transport=True,
-                                  vmm_component_tensor_ownership=True, vmm_float8_weight_only=True,
+                                  vmm_float8_weight_only=True,
                                   vmm_source_cache_gb=0.01)
     with patch.object(torch.cuda, "_lazy_init", side_effect=AssertionError("CUDA forbidden")):
         loaded = from_pretrained_with_dynamic_offload(output, model_loader=TinyComponent,
@@ -220,9 +220,6 @@ def test_explicit_ddo_loader_reconstructs_and_binds_physical_sources(tmp_path, m
 
 @pytest.mark.parametrize("change", [{"execution_mode": "linear_runtime"},
                                      {"execution_mode": "vmm_runtime"},
-                                     {"vmm_native_transport": False},
-                                     {"vmm_component_tensor_ownership": False},
-                                     {"vmm_execution_auxiliary_ownership": True},
                                      {"vmm_source_cache_gb": 0}])
 def test_fp8_configuration_refuses_unvalidated_routes(change):
     from dataclasses import replace
@@ -230,7 +227,7 @@ def test_fp8_configuration_refuses_unvalidated_routes(change):
     from diffusers_dynamic_offloader.float8_loading import validate_float8_native_config
 
     config = DynamicOffloadConfig(execution_mode="vmm_fast_runtime", vmm_native_transport=True,
-                                  vmm_component_tensor_ownership=True, vmm_float8_weight_only=True,
+                                  vmm_float8_weight_only=True,
                                   vmm_source_cache_gb=0.01)
     with pytest.raises(ValueError, match="persistent source cache"):
         validate_float8_native_config(replace(config, **change))
@@ -245,7 +242,7 @@ def test_opt_in_native_runtime_dispatch_uses_composite_adapter_with_cpu_doubles(
     TinyComponent().save_pretrained(source)
     tool.convert_component(source, output, model_class=TinyComponent)
     config = DynamicOffloadConfig(execution_mode="vmm_fast_runtime", vmm_native_transport=True,
-                                  vmm_component_tensor_ownership=True, vmm_float8_weight_only=True,
+                                  vmm_float8_weight_only=True,
                                   vmm_source_cache_gb=64 / 1024, vmm_source_registered_gb=64 / 1024,
                                   vmm_staging_buffer_gb=4 / 1024, vmm_resident_weight_budget_gb=6 / 1024)
     model = from_pretrained_with_dynamic_offload(output, model_loader=TinyComponent,
@@ -260,11 +257,12 @@ def test_opt_in_native_runtime_dispatch_uses_composite_adapter_with_cpu_doubles(
                   return_value=(SimpleNamespace(path=Path("cpu-double.dll")), None)), \
             patch("ddo_vmm_allocator.quantized_arena_adapter.attach_float8_component_parameters",
                   return_value=(report, store)) as attach, \
-            patch("ddo_vmm_allocator.model_arena_adapter.attach_model_linear_modules",
+            patch("ddo_vmm_allocator.component_arena_adapter.attach_component_parameters",
                   side_effect=AssertionError("Dense attachment forbidden")):
         hook._prepare_vmm_fast_runtime(model)
     assert attach.call_count == 1 and hook._vmm_fast_adapter is adapter and hook._vmm_fast_store is store
-    assert "module_pattern" not in attach.call_args.kwargs
+    assert attach.call_args.kwargs["module_pattern"] == ".*"
+    assert attach.call_args.kwargs["unit_level"] == "block_child"
     assert "execution_auxiliary_ownership" not in attach.call_args.kwargs
     assert attach.call_args.kwargs["file_slices"] is model._ddo_safetensor_slices
     assert hook.state.planner_decisions["vmm_float8_weight_only"] is True

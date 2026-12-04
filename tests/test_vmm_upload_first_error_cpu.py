@@ -34,6 +34,7 @@ def test_upload_keeps_first_error_and_refuses_unsafe_close(monkeypatch, kind, or
         buffer.store = store
         arena = object()
         buffer._layouts = {(0, ()): ([object()], [])}
+        buffer._slot_contents = {}
         state = {"unsafe": False}
         def release(slot, stream):
             calls.append("fence")

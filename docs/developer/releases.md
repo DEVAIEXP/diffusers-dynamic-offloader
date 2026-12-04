@@ -73,6 +73,18 @@ uv sync --locked --project tools/release --link-mode copy
 Select the installed dumpbin path and review the plan before removing
 `--dry-run`. The allocator wheel targets Windows AMD64; DDO remains pure Python.
 
+### Optional checked Torch bridge
+
+Add `--torch-python PATH`, the interpreter of the environment the wheels are
+for, on either platform. The generator reads that environment's PyTorch
+version, git revision, C++ ABI and CPython tag with CUDA hidden, builds
+`native/torch_bridge` from the same staged allocator source and toolkit,
+runs its CPU policy test and `scripts/probe_torch_bridge_cpu.py`, and packages
+the module with its identity next to the native library. The module loads
+only in an environment with that exact PyTorch/CPython build; others keep the
+plain allocator registration. Build both platforms from the same commits so
+the native library and bridge come from one source revision.
+
 ### Linux packages built through Docker
 
 From Windows with Docker Desktop providing Linux x86-64 containers:

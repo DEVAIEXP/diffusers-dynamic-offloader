@@ -177,3 +177,34 @@ def test_container_audit_keeps_non_driver_dependencies_and_abi_bounds(
         result = builder.audit_linux(library, tmp_path, driver_stub=stub, abi_baseline="ubuntu22.04")
         assert result["unresolved_external_driver"] is True
         assert result["manylinux_validated"] is False
+
+
+TARGET = {"torch_root": "/env/torch", "torch_version": "2.12.1+cu132", "torch_git": "7269437", "python": "cp312",
+          "cxx11_abi": 1, "include": "/python/include/python3.12", "base_prefix": "C:/Python312"}
+
+
+def test_linux_bridge_definitions_record_abi_suffix_and_interpreter_headers():
+    target = {**TARGET, "platform": "linux", "ext_suffix": ".cpython-312-x86_64-linux-gnu.so"}
+    definitions = builder.bridge_definitions(target, Path("/cu13"), windows=False)
+    assert "-DDDO_VMM_BUILD_TORCH_BRIDGE=ON" in definitions
+    assert "-DTORCH_CXX11_ABI=1" in definitions
+    assert "-DBRIDGE_SUFFIX=.cpython-312-x86_64-linux-gnu.so" in definitions
+    assert "-DPYTHON_INCLUDE_DIR=/python/include/python3.12" in definitions
+    assert not any(item.startswith("-DPYTHON_LIBRARY=") for item in definitions)
+
+
+def test_windows_bridge_definitions_link_the_interpreter_import_library():
+    target = {**TARGET, "platform": "win32", "ext_suffix": ".cp312-win_amd64.pyd"}
+    definitions = builder.bridge_definitions(target, Path("C:/CUDA/v13.2"), windows=True)
+    assert f"-DPYTHON_LIBRARY={Path('C:/Python312') / 'libs' / 'python312.lib'}" in definitions
+    assert "-DBRIDGE_SUFFIX=.cp312-win_amd64.pyd" in definitions
+    assert not any(item.startswith("-DTORCH_CXX11_ABI=") for item in definitions)
+
+
+def test_torch_target_of_another_platform_or_with_cuda_initialized_is_refused(monkeypatch, tmp_path):
+    for overrides in ({"platform": "other"}, {"cuda_initialized": True}, {"torch_git": None}):
+        target = {**TARGET, "platform": builder.sys.platform, "ext_suffix": ".so", "cuda_initialized": False,
+                  **overrides}
+        monkeypatch.setattr(builder.subprocess, "check_output", lambda *a, target=target, **k: json.dumps(target) + "\n")
+        with pytest.raises(ValueError):
+            builder.torch_bridge_target(tmp_path / "python", {}, tmp_path)

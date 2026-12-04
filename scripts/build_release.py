@@ -186,6 +186,46 @@ def audit_linux(library, cwd, *, driver_stub=False, abi_baseline=None):
             "compatibility": "ABI audit only; installed native Linux/WSL CUDA validation required"}
 
 
+# Run in the target environment with CUDA hidden: reads the PyTorch/CPython build
+# the optional checked bridge must match, never initializes CUDA.
+TORCH_TARGET_SCRIPT = """
+import json, pathlib, sys, sysconfig
+import torch
+print(json.dumps({
+    "torch_root": str(pathlib.Path(torch.__file__).resolve().parent),
+    "torch_version": torch.__version__, "torch_git": torch.version.git_version,
+    "python": f"cp{sys.version_info.major}{sys.version_info.minor}", "platform": sys.platform,
+    "cxx11_abi": int(torch.compiled_with_cxx11_abi()), "ext_suffix": sysconfig.get_config_var("EXT_SUFFIX"),
+    "include": sysconfig.get_paths()["include"], "base_prefix": sys.base_prefix,
+    "cuda_initialized": torch.cuda.is_initialized(),
+}))
+"""
+
+
+def torch_bridge_target(torch_python, environment, cwd):
+    """Identify the Torch build of the target environment the bridge is compiled against."""
+    output = subprocess.check_output([str(torch_python), "-I", "-c", TORCH_TARGET_SCRIPT], cwd=cwd,
+                                     env=environment, text=True)
+    target = json.loads(output.strip().splitlines()[-1])
+    if target["cuda_initialized"]:
+        raise ValueError("Reading the target Torch build initialized CUDA")
+    if target["platform"] != sys.platform or not target["torch_git"] or not target["ext_suffix"]:
+        raise ValueError(f"Unusable Torch bridge target: {target}")
+    return target
+
+
+def bridge_definitions(target, toolkit, windows):
+    """Explicit CMake definitions of native/torch_bridge for one target Torch build."""
+    definitions = {"DDO_VMM_BUILD_TORCH_BRIDGE": "ON", "TORCH_ROOT": target["torch_root"],
+                   "CUDA_ROOT": str(toolkit), "BRIDGE_SUFFIX": target["ext_suffix"]}
+    if windows:
+        prefix = Path(target["base_prefix"])
+        definitions.update(PYTHON_ROOT=str(prefix), PYTHON_LIBRARY=str(prefix / "libs" / f"python{target['python'][2:]}.lib"))
+    else:
+        definitions.update(PYTHON_INCLUDE_DIR=target["include"], TORCH_CXX11_ABI=str(target["cxx11_abi"]))
+    return [f"-D{name}={value}" for name, value in definitions.items()]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
@@ -197,6 +237,9 @@ def main(argv=None):
                         help="Explicit toolkit link stub for GPU-free builds; never bundled or loaded")
     parser.add_argument("--abi-baseline", choices=["ubuntu22.04"])
     parser.add_argument("--dumpbin", type=Path, help="Reviewed MSVC dumpbin.exe, required on Windows")
+    parser.add_argument("--torch-python", type=Path,
+                        help="Interpreter of the target environment; also build, CPU-probe and package the "
+                             "checked Torch bridge for its exact PyTorch/CPython build")
     parser.add_argument("--allow-dirty", action="store_true", help="Record a development snapshot, never publication-ready")
     parser.add_argument("--dry-run", action="store_true", help="Read metadata/print plan only; no source copy, build or CUDA")
     args = parser.parse_args(argv)
@@ -231,7 +274,8 @@ def main(argv=None):
             "features": features, "sources": identities, "cuda_tests": False,
             "publication": False, "tag": f"py3-none-{tag}", "manylinux": False,
             "dumpbin": str(dumpbin) if dumpbin else None,
-            "abi_baseline": args.abi_baseline, "cuda_driver_stub": str(driver_stub) if driver_stub else None}
+            "abi_baseline": args.abi_baseline, "cuda_driver_stub": str(driver_stub) if driver_stub else None,
+            "torch_python": str(args.torch_python) if args.torch_python else None}
     print(json.dumps(plan, indent=2), flush=True)
     if args.dry_run:
         return 0
@@ -296,6 +340,29 @@ def main(argv=None):
                                    "libc": platform.libc_ver()}
         native_env = {**environment, "DDO_VMM_WHEEL_LIBRARY": str(library),
                       "DDO_VMM_WHEEL_SHA256": abi["sha256"], "DDO_VMM_WHEEL_ABI_REPORT": str(abi_path)}
+        bridge_sha256 = None
+        if args.torch_python:
+            # Same staged source and toolkit as the library; one module per target Torch build.
+            target = torch_bridge_target(args.torch_python, environment, root)
+            bridge_build = output / "build-bridge"
+            run("configure-bridge", ["cmake", "-S", allocator_stage / "native/torch_bridge", "-B", bridge_build,
+                                     "-DCMAKE_BUILD_TYPE=Release", *generator,
+                                     *bridge_definitions(target, toolkit, windows)])
+            run("build-bridge", ["cmake", "--build", bridge_build, *configuration, "--parallel", args.jobs])
+            bridge_dir = bridge_build / "Release" if windows else bridge_build
+            run("test-bridge-policy", [bridge_dir / ("checked_allocation_cpu.exe" if windows else "checked_allocation_cpu")])
+            module = bridge_dir / f"ddo_vmm_torch_bridge{target['ext_suffix']}"
+            run("probe-bridge-cpu", [args.torch_python, "-I", root / "scripts/probe_torch_bridge_cpu.py", module])
+            bridge_sha256 = sha256(module)
+            identity = {"abi": 1, "torch_version": target["torch_version"], "torch_git": target["torch_git"],
+                        "python": target["python"], "platform": target["platform"], "module": module.name,
+                        "sha256": bridge_sha256, "built_against": target["torch_root"],
+                        "toolchain": manifest["toolchain"]["compiler"].splitlines()[0]}
+            identity_path = output / "ddo_vmm_torch_bridge.json"
+            identity_path.write_text(json.dumps(identity, indent=2) + "\n", encoding="utf-8")
+            manifest["torch_bridge"] = identity
+            native_env.update(DDO_VMM_WHEEL_TORCH_BRIDGE=str(module),
+                              DDO_VMM_WHEEL_TORCH_BRIDGE_IDENTITY=str(identity_path))
         run("wheel-allocator", [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", dist, allocator_stage], env=native_env)
         run("wheel-ddo", [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", dist, ddo_stage])
         wheels = sorted(dist.glob("*.whl"))
@@ -307,7 +374,8 @@ def main(argv=None):
         for wheel in wheels:
             native = wheel.name.startswith("ddo_vmm_allocator-")
             result = verify(wheel, abi["sha256"] if native else None,
-                            source_root=(allocator_stage if native else ddo_stage) / "src")
+                            source_root=(allocator_stage if native else ddo_stage) / "src",
+                            bridge_sha256=bridge_sha256 if native else None)
             manifest["wheels"].append({"file": wheel.name, "sha256": result["sha256"]})
         clean = output / "installed-cpu"
         run("create-clean-environment", ["uv", "venv", "--python", sys.executable, clean])

@@ -25,7 +25,7 @@ class Library:
 
 def fake_loader(monkeypatch, value):
     monkeypatch.setattr(_library.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(_library.ctypes, "WinDLL", lambda path: value)
+    monkeypatch.setattr(_library.ctypes, "WinDLL", lambda path: value, raising=False)
 
 
 def test_missing_required_export_reports_selected_path_without_cuda(monkeypatch, tmp_path):
@@ -60,7 +60,7 @@ def test_load_dependency_failure_retains_original_error(monkeypatch, tmp_path):
     def fail(path):
         raise original
     monkeypatch.setattr(_library.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(_library.ctypes, "WinDLL", fail)
+    monkeypatch.setattr(_library.ctypes, "WinDLL", fail, raising=False)
     with pytest.raises(native.NativeVmmError) as caught:
         native.NativeVmmLibrary(path)
     assert caught.value.__cause__ is original

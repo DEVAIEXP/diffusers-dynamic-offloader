@@ -10,7 +10,8 @@ from pathlib import Path
 import zipfile
 
 
-def verify(path, native_sha256=None, source_root=None):
+def verify(path, native_sha256=None, source_root=None, bridge_sha256=None):
+    """Check RECORD hashes, the platform binary and, when selected, the Torch bridge pair."""
     with zipfile.ZipFile(path) as wheel:
         names = wheel.namelist()
         if len(names) != len(set(names)) or wheel.testzip() is not None:
@@ -32,10 +33,19 @@ def verify(path, native_sha256=None, source_root=None):
                 "ddo_vmm_allocator/native/win32/ddo_vmm.dll": ("win32", "win_amd64"),
                 "ddo_vmm_allocator/native/linux/libddo_vmm.so": ("linux", "linux_x86_64"),
             }
-            if len(binaries) != 1 or binaries[0] not in platforms:
-                raise RuntimeError("Native wheel must contain exactly one supported platform binary")
-            binary = binaries[0]
+            libraries = [name for name in binaries if name in platforms]
+            if len(libraries) != 1 or len(binaries) != (2 if bridge_sha256 else 1):
+                raise RuntimeError("Native wheel must contain exactly one supported platform binary"
+                                   + (" and its Torch bridge" if bridge_sha256 else ""))
+            binary = libraries[0]
             directory, platform_tag = platforms[binary]
+            if bridge_sha256:
+                identity = json.loads(wheel.read(f"ddo_vmm_allocator/native/{directory}/ddo_vmm_torch_bridge.json"))
+                module = f"ddo_vmm_allocator/native/{directory}/{identity['module']}"
+                if (module not in binaries or identity["platform"] != directory
+                        or hashlib.sha256(wheel.read(module)).hexdigest() != bridge_sha256.lower()
+                        or identity["sha256"] != bridge_sha256.lower()):
+                    raise RuntimeError("Torch bridge module or identity mismatch")
             if f"Tag: py3-none-{platform_tag}" not in tag or "Root-Is-Purelib: false" not in tag:
                 raise RuntimeError("Native wheel has incorrect binary contents or platform tag")
             digest = hashlib.sha256(wheel.read(binary)).hexdigest()
@@ -63,8 +73,9 @@ def main():
     parser.add_argument("wheel", type=Path)
     parser.add_argument("--native-sha256")
     parser.add_argument("--source-root", type=Path)
+    parser.add_argument("--bridge-sha256")
     args = parser.parse_args()
-    print(json.dumps(verify(args.wheel, args.native_sha256, args.source_root), indent=2))
+    print(json.dumps(verify(args.wheel, args.native_sha256, args.source_root, args.bridge_sha256), indent=2))
 
 
 if __name__ == "__main__":

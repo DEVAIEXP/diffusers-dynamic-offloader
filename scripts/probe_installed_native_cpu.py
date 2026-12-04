@@ -28,6 +28,15 @@ def main():
     digest = hashlib.sha256(library.read_bytes()).hexdigest()
     if manifest["sha256"] != digest or manifest["platform"] != platform_tag:
         raise RuntimeError("Packaged artifact manifest does not match")
+    bridge = None
+    bridge_identity = library.parent / "ddo_vmm_torch_bridge.json"
+    if bridge_identity.is_file():
+        # Hash check only; the module is Torch-linked and is never loaded here.
+        identity = json.loads(bridge_identity.read_text(encoding="utf-8"))
+        module = library.parent / identity["module"]
+        if not module.is_file() or hashlib.sha256(module.read_bytes()).hexdigest() != identity["sha256"]:
+            raise RuntimeError("Packaged Torch bridge does not match its identity")
+        bridge = {key: identity[key] for key in ("module", "sha256", "torch_version", "torch_git", "python")}
     with tempfile.TemporaryDirectory(prefix="ddo-wheel-smoke-") as directory:
         runner = Path(directory) / "runner.py"
         runner.write_text("raise AssertionError('CUDA runner must never execute in this probe')\n")
@@ -50,7 +59,7 @@ def main():
     print(json.dumps({
         "status": "passed",
         "scope": "installed-wheel metadata/hash/discovery and mocked child launch only",
-        "library": str(library), "sha256": digest,
+        "library": str(library), "sha256": digest, "torch_bridge": bridge,
         "cuda_executed": False, "dll_loaded": False, "native_loaded": False,
     }, indent=2))
 

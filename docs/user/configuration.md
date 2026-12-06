@@ -213,6 +213,8 @@ are consumed by `DynamicOffloadSettings.from_env(...)`.
 | `vmm_dxgi_local_headroom_gb` | `0.0` | `DDO_VMM_DXGI_LOCAL_HEADROOM_GB` | Config/ENV; Windows local budget reserve, not a Linux requirement. |
 | `vmm_dxgi_shared_headroom_gb` | `0.0` | `DDO_VMM_DXGI_SHARED_HEADROOM_GB` | Config/ENV; Windows non-local budget reserve, not measured shared-memory usage. |
 | `vmm_dxgi_system_headroom_gb` | `0.0` | `DDO_VMM_DXGI_SYSTEM_HEADROOM_GB` | Config/ENV; Windows system reserve. Linux uses native host/cgroup/process admission instead. |
+| Local budget ceiling (bootstrap) | `auto` | `DDO_VMM_LOCAL_BUDGET_CEILING` | `ensure_vmm_fast_process(local_budget_ceiling=...)`, runner `--ddo-vmm-local-budget-ceiling {auto,on,off}`, then ENV. Cold allocator setting of the fresh `vmm_fast` child; see [local budget ceiling](#local-budget-ceiling). |
+| Local budget reserve (bootstrap) | `256` MiB | `DDO_VMM_LOCAL_BUDGET_RESERVE_MIB` | ENV only; memory kept free below the DXGI local budget by the ceiling (0-4096). |
 | `vmm_component_buffer_limit_mb` | `1` | Not currently parsed from ENV | `--ddo-vmm-component-buffer-limit-mb` or Python; explicit once-copied device-buffer payload ceiling, not total GPU usage. |
 | `vmm_native_source_cache_slot_mb` | `0` | `DDO_VMM_NATIVE_SOURCE_CACHE_SLOT_MB` | `--ddo-vmm-native-source-cache-slot-mb`; legacy explicit micro-cache geometry, distinct from large retained-source config. |
 | `vmm_native_source_cache_slots` | `0` | `DDO_VMM_NATIVE_SOURCE_CACHE_SLOTS` | `--ddo-vmm-native-source-cache-slots`; paired with slot size; zero preserves cache-off selection. |
@@ -314,6 +316,35 @@ maybe_purge_windows_standby_cache("before_transformer", settings=settings)
 The helper is safe to call on Linux, native Windows without purge support, and WSL. On unsupported platforms it returns no-op metadata. On Windows, the process token must be able to enable `SeProfileSingleProcessPrivilege`; this normally requires starting the terminal as Administrator. If that privilege is unavailable, DDO returns `purged: false` with `reason: PermissionError` and continues the run safely.
 
 The standby purge only asks Windows to discard reclaimable standby pages. It does not release weights pinned by PyTorch/CUDA; stage-local pinned-memory cleanup is a separate concern.
+
+## Local budget ceiling
+
+On Windows, the NVIDIA driver's default "CUDA - Sysmem Fallback Policy" lets a
+device allocation above the process's WDDM local video-memory budget succeed:
+the driver places or pages device memory in system memory and moves it back on
+use. Forwards then become slower and irregular, and the native pool never sees
+a capacity refusal it could recover from by releasing its own backing.
+
+The local budget ceiling of the `vmm_fast` allocator reads the DXGI local
+budget and usage of the process at run time, so it adapts to each card and to
+the memory other applications use. Before new device backing would exceed the
+budget minus the reserve, the pool releases completed activation backing and
+unpinned weight pages first, as it does after a real Driver refusal. It is
+soft: when nothing is releasable, the request goes to the Driver unchanged, so
+it never turns an allocation the Driver would satisfy into a failure. Weight
+pages are never refused; above the budget they first release completed idle
+activation backing. Pinned host memory, such as the retained source cache, is
+not device memory and is not checked against the ceiling.
+
+- `auto` (default): applied on Windows with automatic segmented pool owners;
+  never on Linux, where the driver does not page device memory this way.
+- `on`: required; the bootstrap refuses to start when the platform or binary
+  cannot apply it.
+- `off`: disabled.
+
+The runtime report prints a `local_budget_ceiling=` line with refusals, soft
+retries, arena reliefs and unobserved decisions (process-lifetime counters).
+The ceiling does not change numerical results; it changes where memory lives.
 
 ## Execution backing reclaim
 

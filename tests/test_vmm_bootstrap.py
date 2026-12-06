@@ -93,7 +93,55 @@ def test_explicit_child_allocator_configuration_overrides_defaults(tmp_path):
     assert environment["DDO_VMM_GROWABLE_RESERVE_BYTES"] == "0"
 
 
+def test_local_budget_ceiling_defaults_to_auto_in_the_child(tmp_path):
+    assert _relaunch_environment(tmp_path)["DDO_VMM_LOCAL_BUDGET_CEILING"] == "auto"
+
+
+@pytest.mark.parametrize("argv, environ, expected", [
+    (["--ddo-vmm-local-budget-ceiling", "off"], {}, "off"),
+    (["--ddo-vmm-local-budget-ceiling=ON"], {}, "on"),
+    ([], {"DDO_VMM_LOCAL_BUDGET_CEILING": "off"}, "off"),
+    (["--ddo-vmm-local-budget-ceiling", "on"], {"DDO_VMM_LOCAL_BUDGET_CEILING": "off"}, "on"),
+    ([], {}, "auto"),
+])
+def test_local_budget_ceiling_request_precedence(argv, environ, expected):
+    from ddo_vmm_bootstrap import local_budget_ceiling_requested
+
+    assert local_budget_ceiling_requested(argv, environ) == expected
+
+
+def test_runner_argument_reaches_the_child(tmp_path):
+    runner = tmp_path / "runner.py"
+    library = tmp_path / "ddo_vmm.dll"
+    runner.touch()
+    library.touch()
+    with (
+        patch("ddo_vmm_bootstrap._default_allocator_root", return_value=tmp_path),
+        patch("ddo_vmm_bootstrap.subprocess.run") as run,
+        patch("ddo_vmm_bootstrap.sys.modules", {}),
+    ):
+        run.return_value.returncode = 0
+        with pytest.raises(SystemExit, match="0"):
+            ensure_vmm_fast_process(library_path=library, environ={},
+                                    argv=[str(runner), "--ddo-vmm-local-budget-ceiling", "off"])
+    assert run.call_args.kwargs["env"]["DDO_VMM_LOCAL_BUDGET_CEILING"] == "off"
+    assert run.call_args.args[0][-2:] == ["--ddo-vmm-local-budget-ceiling", "off"]
+
+
+@pytest.mark.parametrize("argv, environ", [
+    (["--ddo-vmm-local-budget-ceiling", "maybe"], {}),
+    (["--ddo-vmm-local-budget-ceiling"], {}),
+    ([], {"DDO_VMM_LOCAL_BUDGET_CEILING": "1"}),
+])
+def test_invalid_local_budget_ceiling_is_refused(argv, environ):
+    from ddo_vmm_bootstrap import local_budget_ceiling_requested
+
+    with pytest.raises(ValueError):
+        local_budget_ceiling_requested(argv, environ)
+
+
 @pytest.mark.parametrize("kwargs, message", [
+    (dict(local_budget_ceiling="maybe"), "local_budget_ceiling"),
     (dict(growable_reserve_gib=-1), "within"),
     (dict(growable_reserve_gib=65), "within"),
     (dict(growable_reserve_gib=1.5), "integer"),

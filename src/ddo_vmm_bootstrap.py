@@ -106,6 +106,38 @@ DEFAULT_ALLOCATOR_CACHE_MIB = 4096
 DEFAULT_GROWABLE_RESERVE_GIB = 8
 _MAX_GROWABLE_RESERVE_GIB = 64
 
+# WDDM local-budget ceiling of the native pool. "auto" applies it on Windows
+# and never on Linux (no WDDM paging there); "on" requires it; "off" disables it.
+LOCAL_BUDGET_CEILING_ARGUMENT = "--ddo-vmm-local-budget-ceiling"
+LOCAL_BUDGET_CEILING_ENVIRONMENT = "DDO_VMM_LOCAL_BUDGET_CEILING"
+LOCAL_BUDGET_CEILING_MODES = ("auto", "on", "off")
+DEFAULT_LOCAL_BUDGET_CEILING = "auto"
+
+
+def local_budget_ceiling_requested(argv: Sequence[str] | None = None,
+                                   environ: Mapping[str, str] | None = None) -> str:
+    """Return the requested ceiling mode: runner argument, environment, then "auto".
+
+    Reads only the public runner argument before CUDA-owning imports, like
+    :func:`vmm_fast_requested`. Invalid values are refused, never ignored.
+    """
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    environment = os.environ if environ is None else environ
+    value = None
+    for index, argument in enumerate(arguments):
+        if argument.startswith(LOCAL_BUDGET_CEILING_ARGUMENT + "="):
+            value = argument.partition("=")[2]
+        elif argument == LOCAL_BUDGET_CEILING_ARGUMENT:
+            if index + 1 >= len(arguments):
+                raise ValueError(f"{LOCAL_BUDGET_CEILING_ARGUMENT} requires a value")
+            value = arguments[index + 1]
+    if value is None:
+        value = environment.get(LOCAL_BUDGET_CEILING_ENVIRONMENT, "") or DEFAULT_LOCAL_BUDGET_CEILING
+    value = value.strip().lower()
+    if value not in LOCAL_BUDGET_CEILING_MODES:
+        raise ValueError(f"local budget ceiling must be one of {LOCAL_BUDGET_CEILING_MODES}, got {value!r}")
+    return value
+
 
 def ensure_vmm_fast_process(
     *,
@@ -114,6 +146,7 @@ def ensure_vmm_fast_process(
     segmented_pool: bool = True,
     growable_reserve_gib: int = DEFAULT_GROWABLE_RESERVE_GIB,
     show_recovery_warns: bool | None = None,
+    local_budget_ceiling: str | None = None,
     argv: Sequence[str] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> None:
@@ -131,6 +164,13 @@ def ensure_vmm_fast_process(
     ``growable_reserve_gib`` sizes one growable shared owner (0 disables it).
     The defaults are the settings validated for the native route; a binary
     without the segmented pool exports is refused, never silently downgraded.
+    ``local_budget_ceiling`` ("auto", "on", "off"; ``None`` reads the runner's
+    ``--ddo-vmm-local-budget-ceiling``, then ``DDO_VMM_LOCAL_BUDGET_CEILING``,
+    then "auto") keeps new device backing below the Windows DXGI local budget,
+    so WDDM does not page device memory to system memory. The budget is
+    observed at run time for each card; "auto" never applies it on Linux.
+    The reserve below the budget comes from ``DDO_VMM_LOCAL_BUDGET_RESERVE_MIB``
+    (default 256) when set.
     """
     environment = os.environ if environ is None else environ
     if environment.get(_CHILD_MARKER) == "1":
@@ -150,6 +190,11 @@ def ensure_vmm_fast_process(
         raise ValueError(f"growable_reserve_gib must be within [0, {_MAX_GROWABLE_RESERVE_GIB}]")
     if growable_reserve_gib and not segmented_pool:
         raise ValueError("growable_reserve_gib requires segmented_pool")
+    if local_budget_ceiling is None:
+        arguments_only = list(sys.argv[1:] if argv is None else argv[1:])
+        local_budget_ceiling = local_budget_ceiling_requested(arguments_only, environment)
+    elif local_budget_ceiling not in LOCAL_BUDGET_CEILING_MODES:
+        raise ValueError(f"local_budget_ceiling must be one of {LOCAL_BUDGET_CEILING_MODES}")
     torch_module = sys.modules.get("torch")
     if torch_module is not None and torch_module.cuda.is_initialized():
         raise RuntimeError("vmm_fast bootstrap must run before CUDA is initialized")
@@ -181,6 +226,7 @@ def ensure_vmm_fast_process(
     # Read only by install_pytorch_vmm_allocator in the child bootstrap.
     child_environment["DDO_VMM_SEGMENTED_AUTO"] = "1" if segmented_pool else "0"
     child_environment["DDO_VMM_GROWABLE_RESERVE_BYTES"] = str(growable_reserve_gib * 1024**3)
+    child_environment[LOCAL_BUDGET_CEILING_ENVIRONMENT] = local_budget_ceiling
     if root is not None:
         source_root = str(root / "src")
         existing_path = child_environment.get("PYTHONPATH")

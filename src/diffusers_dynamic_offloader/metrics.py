@@ -243,6 +243,17 @@ class DynamicOffloadMetrics:
                     pool.append(f"{name}_gib={value / 1024**3:.4f}")
             lines.append("  torch_span_pool=" + " ".join(pool)
                          + " (unique backing snapshot, not GPU total/peak)")
+        ceiling = vmm.get("fast_torch_allocator_local_budget_ceiling_enabled")
+        if ceiling is not None:
+            reserve = vmm.get("fast_torch_allocator_local_budget_ceiling_reserve_bytes", 0)
+            lines.append(
+                f"  local_budget_ceiling={'on' if ceiling else 'off'} reserve_gib={reserve / 1024**3:.4f} "
+                f"refusals={vmm.get('fast_torch_allocator_local_budget_ceiling_refusals')} "
+                f"soft_retries={vmm.get('fast_torch_allocator_local_budget_ceiling_soft_retries')} "
+                f"arena_reliefs={vmm.get('fast_torch_allocator_local_budget_ceiling_arena_reliefs')} "
+                f"unobserved={vmm.get('fast_torch_allocator_local_budget_ceiling_unobserved')} "
+                "(process lifetime; Windows WDDM local budget)"
+            )
         if release_seconds is not None:
             lines.append(
                 f"  torch_cache_eviction_sync_seconds={release_seconds:.6f} "

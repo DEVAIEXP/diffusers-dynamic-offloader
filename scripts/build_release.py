@@ -43,6 +43,7 @@ REQUIRED_EXPORTS = {
     "ddo_vmm_execution_pool_reclaim_stats",
     "ddo_exp_segmented_configure_auto", "ddo_exp_segmented_configure_growable",
     "ddo_vmm_source_dispatcher_enabled", "ddo_vmm_source_cache_select_dispatcher",
+    "ddo_exp_configure_local_ceiling", "ddo_exp_local_ceiling_stats_v1",
 }
 
 

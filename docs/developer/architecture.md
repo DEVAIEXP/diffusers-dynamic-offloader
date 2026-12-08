@@ -239,6 +239,36 @@ provide direct storage-to-GPU DMA, or guarantee that loading is the workload's
 bottleneck. Windows, native Linux and WSL have separate capacity and validation
 boundaries; see [support](support.md) and [validation](validation.md).
 
+## WDDM local budget ceiling
+
+On Windows, the NVIDIA driver's default sysmem fallback lets a device
+allocation above the process's WDDM local budget succeed by placing or paging
+it in system memory. The native pool then never sees a capacity refusal it
+could recover from, and forwards become slower and irregular. The local budget
+ceiling keeps that decision inside the native allocator of the fresh
+`vmm_fast` process (box 10):
+
+```mermaid
+flowchart TB
+    request["New segmented device backing for the Torch pool"] --> check{"DXGI local usage + request above budget minus reserve?"}
+    check -- "No, or observation unavailable" --> driver["Driver allocation"]
+    check -- "Yes" --> release["Refuse before the Driver call; the capacity transaction releases completed activation backing and unpinned arena pages"]
+    release --> retry["Single retry through the Driver, without the ceiling"]
+    retry --> driver
+    pages["Model-arena weight pages"] -- "never refused; above the budget they first release idle activation backing" --> driver
+```
+
+DDO's bootstrap configures it before CUDA-owning imports, as a cold allocator
+setting of the child process: `auto` (default) applies it on Windows only,
+`on` refuses to start where it cannot be applied, and `off` disables it. The
+ceiling is soft: when nothing is releasable, the request reaches the Driver
+unchanged, so it never turns an allocation the Driver would satisfy into a
+failure, and it does not change numerical results. Pinned host memory, such as
+the retained source cache, is not device memory and is not checked. Native
+Linux does not page device memory this way and does not use it. See the
+[local budget ceiling](../user/configuration.md#local-budget-ceiling) for the
+controls and reported counters, and the allocator contracts for the native rules.
+
 ## Optional execution-slot backing cycle
 
 This cycle expands the native execution slots in box 10. Explicit release and

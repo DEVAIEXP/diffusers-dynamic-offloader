@@ -22,6 +22,7 @@ def test_bounded_gpu_free_readonly_source_and_separate_output(tmp_path):
     assert "--gpus" not in run and "--privileged" not in run
     assert "--allow-dirty" in run
     assert "--cuda-driver-stub" in run and "ubuntu22.04" in run
+    assert run[run.index("--torch-python") + 1] == docker.TORCH_PYTHON == "/opt/torch-env/bin/python"
 
 
 @pytest.mark.parametrize("version,jobs", [("0.1.0", 2), ("main", 2), ("0.1.0rc2", 0), ("0.1.0rc2", 9)])
@@ -49,6 +50,7 @@ def test_recipe_context_is_allowlisted_and_base_digest_pinned():
     root = Path(__file__).parents[1]
     recipe = (root / "tools/release/Dockerfile").read_text()
     assert "ubuntu22.04@sha256:689268c255aad87459d7a8f561a4e264632c43aee333b3176e1ea2fb01665694" in recipe
+    assert "ARG TORCH_VERSION=2.12.1+cu132" in recipe and "/opt/torch-env" in recipe
     ignore = (root / "tools/release/.dockerignore").read_text().splitlines()
     assert ignore == ["*", "!Dockerfile", "!pyproject.toml", "!uv.lock"]
 

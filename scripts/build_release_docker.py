@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 
+TORCH_PYTHON = "/opt/torch-env/bin/python"
+
 
 def commands(root, version, output, image, jobs, allow_dirty):
     """Return argv lists, not shell commands; mounts preserve paths with spaces."""
@@ -36,6 +38,8 @@ def commands(root, version, output, image, jobs, allow_dirty):
            image, "python", "-B", "/src/scripts/build_release.py", "--version", version,
            "--cuda-toolkit", "/usr/local/cuda", "--cuda-driver-stub",
            "/usr/local/cuda/lib64/stubs/libcuda.so", "--abi-baseline", "ubuntu22.04",
+           # The image's Torch environment builds and probes the checked Torch bridge.
+           "--torch-python", TORCH_PYTHON,
            "--jobs", str(jobs), "--output", f"/out/{output.name}"]
     if allow_dirty:
         run.append("--allow-dirty")

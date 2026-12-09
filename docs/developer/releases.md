@@ -7,7 +7,29 @@ see [Validation](validation.md).
 
 ## Artifacts and ownership
 
-### Published RC5
+### Published RC6
+
+[DDO 0.1.0rc6](https://pypi.org/project/diffusers-dynamic-offloader/0.1.0rc6/)
+and [allocator 0.1.0rc6](https://pypi.org/project/ddo-vmm-allocator/0.1.0rc6/)
+were published on December 9, 2026. The files on PyPI match the original SHA256
+values:
+
+| Wheel | SHA256 |
+| --- | --- |
+| `diffusers_dynamic_offloader-0.1.0rc6-py3-none-any.whl` | `e0baa4eeb1c0a83e52d6c093cb12aed32201c803c175703d1ba466b5c21d8d13` |
+| `ddo_vmm_allocator-0.1.0rc6-py3-none-win_amd64.whl` | `9722195b3810730b1baf1f8776111f017dc56d9eb78d7096286d8958d048e4d5` |
+| `ddo_vmm_allocator-0.1.0rc6-py3-none-manylinux_2_35_x86_64.whl` | `ec106e6fbce35cd24a6db9e93f5b5020a7eb68ae3f1bce544cfec5f2dbd36536` |
+
+Package sources are DDO `0b942e764a87616689d53f780ac787b44ea86d78` and
+allocator `3c24078a96f3faf6c052d28885c9d96d71fbb544`. Both allocator wheels
+include the checked Torch bridge for PyTorch 2.12.1+cu132 and CPython 3.12. The
+Linux wheel was built in the Ubuntu 22.04 Docker image and repaired with
+auditwheel 6.8.2 to `manylinux_2_35_x86_64`; `libcuda.so.1` and the PyTorch
+libraries the bridge links against stay external, and the native files are
+byte-identical to the builder output. No NVIDIA driver is bundled. Validation of
+these files is summarized in [Validation](validation.md#rc6-status).
+
+### Previous release: RC5
 
 [DDO 0.1.0rc5](https://pypi.org/project/diffusers-dynamic-offloader/0.1.0rc5/)
 and [allocator 0.1.0rc5](https://pypi.org/project/ddo-vmm-allocator/0.1.0rc5/)
@@ -41,7 +63,7 @@ Installation and inference do not compile or download native code.
 ## Prepare release tools
 
 Use the locked tools from the DDO checkout and a separate environment for each
-platform. The examples below target `0.1.0rc5`; select the reviewed CUDA toolkit
+platform. The examples below target `0.1.0rc6`; select the reviewed CUDA toolkit
 and compiler paths for the build machine.
 
 ### Native Linux
@@ -50,7 +72,7 @@ With uv, CMake, a C++20 compiler, readelf, nm and the reviewed CUDA toolkit:
 
 ```bash
 uv run --locked --project tools/release python scripts/build_release.py \
-  --version 0.1.0rc5 --cuda-toolkit /path/to/reviewed/cu13 --dry-run
+  --version 0.1.0rc6 --cuda-toolkit /path/to/reviewed/cu13 --dry-run
 ```
 
 Review the plan before removing `--dry-run`. A host build inherits the host's
@@ -64,7 +86,7 @@ Use Python 3.12, MSVC 2022 x64 Build Tools, CMake and CUDA 13.2:
 $env:UV_PROJECT_ENVIRONMENT = "$PWD/tools/release/.venv-windows"
 uv sync --locked --project tools/release --link-mode copy
 & "$env:UV_PROJECT_ENVIRONMENT/Scripts/python.exe" -B scripts/build_release.py `
-  --version 0.1.0rc5 `
+  --version 0.1.0rc6 `
   --cuda-toolkit 'C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.2' `
   --dumpbin 'C:/path/to/reviewed/MSVC/bin/Hostx64/x64/dumpbin.exe' `
   --dry-run
@@ -90,14 +112,20 @@ the native library and bridge come from one source revision.
 From Windows with Docker Desktop providing Linux x86-64 containers:
 
 ```powershell
-python -B scripts/build_release_docker.py --version 0.1.0rc5 --dry-run
+python -B scripts/build_release_docker.py --version 0.1.0rc6 --dry-run
 ```
 
 The wrapper uses a pinned CUDA 13.2.1 Ubuntu 22.04 image and locked tools.
 The candidate build runs without GPU or network access, with two CPUs and a
-6 GiB memory/swap ceiling; image preparation obtains build dependencies.
-The output must stay within the declared Ubuntu 22.04 ABI baseline.
-The initial wheel is tagged `linux_x86_64`, not automatically manylinux.
+6 GiB memory/swap ceiling; image preparation obtains build dependencies,
+including the PyTorch 2.12.1+cu132 environment that builds the checked Torch
+bridge. The output must stay within the declared Ubuntu 22.04 ABI baseline.
+The initial wheel is tagged `linux_x86_64`, not automatically manylinux. Repair
+it with auditwheel and exclude `libcuda.so.1` and the PyTorch libraries the
+bridge links against (`libc10.so`, `libc10_cuda.so`, `libtorch_cpu.so`,
+`libtorch_cuda.so`, `libtorch_python.so`); check that the native files are
+unchanged afterwards. The git checks run inside the container: refresh the
+index on the host first if files were rewritten with different line endings.
 
 Validate the resulting Linux package separately on native Linux and WSL.
 Do not install a Linux NVIDIA kernel driver inside WSL.

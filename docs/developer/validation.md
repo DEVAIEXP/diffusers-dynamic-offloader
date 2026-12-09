@@ -1,5 +1,27 @@
 # Validation
 
+<a id="rc6-status"></a>
+
+## RC6 status
+
+RC6 packages were published on PyPI on December 9, 2026, after the same files
+were uploaded to TestPyPI and installed from there. Every check below used the
+exact published files, with CPython 3.12, PyTorch 2.12.1+cu132 and the NVIDIA
+system driver of each host; see [package delivery](releases.md) for hashes and
+sources.
+
+| Platform | Installed-file checks | Model checks |
+| --- | --- | --- |
+| Windows 10, driver 617.42 | Installed CPU probe; native CUDA check; checked allocation boundary; exhausting GPU memory raises `torch.OutOfMemoryError` and CUDA stays usable; installation from TestPyPI and PyPI | SDXL VMM Fast 1024×1024 PNG byte-identical to the published row (22.75 s); the LTX Video VMM Fast control on the same native code reproduced its MP4 |
+| Native Linux (Ubuntu), driver 615.71.09 | Installed CPU probe; native CUDA check; checked allocation boundary; clean out-of-memory error | LTX Video VMM Fast control MP4 byte-identical to its reference; SDXL VMM Fast completed |
+| WSL2 (Ubuntu 22.04, glibc 2.35), Windows driver 617.42 | Installed CPU probe; native CUDA check; checked allocation boundary; clean out-of-memory error; installation from TestPyPI | SDXL completed with `wsl_compat` and with VMM Fast under the WSL transfer budgets |
+
+Native CPU contracts passed on Windows, including the WDDM local budget ceiling
+and the second bounded capacity release round, and on Linux. The second release
+round has a CPU contract but was not triggered in any GPU run. On the tested WSL
+host, CUDA could register only about 1.1 GiB of host memory in total; VMM Fast
+needs the reduced transfer budgets described in the examples' SDXL guide there.
+
 ## RC5 status
 
 RC5 packages were published on PyPI on November 23, 2026. The final Windows
@@ -66,9 +88,8 @@ raised `NativeVmmOutOfMemoryError`, also a `torch.OutOfMemoryError`, with cleanu
 completed. Eleven focused CPU weight-error tests passed.
 
 The bridge is selected only when the recorded Torch version/build, CPython,
-platform and module hash match. Linux, WSL and other Torch builds retain the
-plain registration path unless a separately validated matching bridge is
-provided. These checks do not establish recovery from an already corrupted CUDA
+platform and module hash match. Since RC6 the Linux/WSL allocator wheel also
+includes it; other Torch builds retain the plain registration path. These checks do not establish recovery from an already corrupted CUDA
 context or safe behavior for every allocation failure.
 
 Successful-recovery summaries are quiet by default. Selected Windows checks

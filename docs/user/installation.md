@@ -23,6 +23,13 @@ and a compatible NVIDIA system driver. Native packages support Windows AMD64
 and Linux x86-64 with glibc 2.35 or later and a compatible C++ runtime.
 WSL uses the Windows GPU driver; do not install a Linux GPU driver there.
 
+Keep that exact PyTorch build. The allocator wheel includes a checked allocation
+boundary compiled for PyTorch 2.12.1+cu132 and CPython 3.12: it turns a final
+GPU allocation failure into a `torch.OutOfMemoryError`. With another PyTorch or
+CPython build, DDO still runs but uses PyTorch's plain allocator registration,
+where such a failure can surface as an unrecoverable illegal memory access
+instead; see [troubleshooting](troubleshooting.md#cudaerrorillegaladdress-after-an-allocation-failure).
+
 No compiler, CUDA development toolkit, Docker or manual DLL/.so path is needed.
 Use uv-managed Python to avoid inheriting incompatible Conda runtime libraries.
 

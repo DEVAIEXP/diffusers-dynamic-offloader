@@ -48,8 +48,9 @@ using DDO's checked allocation boundary. PyTorch's plain pluggable allocator
 accepts a null allocation result as tensor storage instead of raising.
 
 The checked boundary is included for the PyTorch build it was compiled against
-(currently Windows, PyTorch 2.12.1+cu132, CPython 3.12). On other PyTorch builds
-and platforms DDO keeps the plain registration. Check which one a process uses:
+(PyTorch 2.12.1+cu132 with CPython 3.12, in the Windows and the Linux/WSL
+allocator wheels). With another PyTorch or CPython build DDO keeps the plain
+registration. Check which one a process uses:
 
 ```python
 from ddo_vmm_allocator.torch_allocator import installed_allocation_boundary

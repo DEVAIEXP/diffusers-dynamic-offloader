@@ -11,6 +11,13 @@ def test_compute_stream_markers_remain_pending_without_step_waits():
     stream = torch.cuda.Stream()
     with torch.cuda.stream(stream):
         value = torch.empty(64, device="cuda")
+        # Load the kernels before the timed region: with lazy module loading
+        # (the CUDA default), a first launch of add_ behind the sleep would
+        # block the host until the sleep completes and the markers resolve.
+        value.fill_(0)
+        value.add_(0)
+        torch.cuda._sleep(1)
+        stream.synchronize()
         with DynamicOffloadExecutionTimer(enabled=True) as timer:
             value.fill_(1)
             timer.mark_step()

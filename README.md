@@ -36,7 +36,7 @@ selects experimental VMM Fast. The `off` preset leaves placement to the
 caller. An encoder, transformer and VAE can use different routes; choosing VMM
 for the transformer does not make the entire pipeline native.
 
-This documentation targets the **experimental RC5 prerelease**, including the
+This documentation targets the **experimental RC6 prerelease**, including the
 established linear route. Published and locally validated artifacts are listed
 in [package delivery](docs/developer/releases.md). A route's status does not certify every model,
 architecture or hardware configuration. See [runtimes and presets](docs/user/presets-and-platforms.md)

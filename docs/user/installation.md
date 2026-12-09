@@ -1,6 +1,6 @@
 # Installation
 
-Install the matching experimental `0.1.0rc5` DDO and allocator packages using
+Install the matching experimental `0.1.0rc6` DDO and allocator packages using
 the commands below. The native allocator is provided as a platform wheel;
 installing it does not require compiling native code.
 
@@ -44,7 +44,7 @@ allocator and CUDA Python bindings.
 uv venv --managed-python --python 3.12.12 .venv-ddo
 $python = (Resolve-Path '.venv-ddo/Scripts/python.exe').Path
 uv pip install --python $python --link-mode copy --index-url https://download.pytorch.org/whl/cu132 'torch==2.12.1+cu132'
-uv pip install --python $python --link-mode copy --index-url https://pypi.org/simple/ 'diffusers-dynamic-offloader[vmm]==0.1.0rc5' 'ddo-vmm-allocator==0.1.0rc5' 'diffusers==0.41.0' 'accelerate==1.14.0' 'safetensors==0.8.0' 'psutil==7.2.2' 'numpy==2.5.3' 'cuda-core==1.2.0' 'cuda-bindings==13.4.1'
+uv pip install --python $python --link-mode copy --index-url https://pypi.org/simple/ 'diffusers-dynamic-offloader[vmm]==0.1.0rc6' 'ddo-vmm-allocator==0.1.0rc6' 'diffusers==0.43.0' 'accelerate==1.14.0' 'safetensors==0.8.0' 'psutil==7.2.2' 'numpy==2.5.3' 'cuda-core==1.2.0' 'cuda-bindings==13.4.1'
 uv pip check --python $python
 ```
 
@@ -54,7 +54,7 @@ uv pip check --python $python
 uv venv --managed-python --python 3.12.12 .venv-ddo
 python="$PWD/.venv-ddo/bin/python"
 uv pip install --python "$python" --link-mode copy --index-url https://download.pytorch.org/whl/cu132 'torch==2.12.1+cu132'
-uv pip install --python "$python" --link-mode copy --index-url https://pypi.org/simple/ 'diffusers-dynamic-offloader[vmm]==0.1.0rc5' 'ddo-vmm-allocator==0.1.0rc5' 'diffusers==0.41.0' 'accelerate==1.14.0' 'safetensors==0.8.0' 'psutil==7.2.2' 'numpy==2.5.3' 'cuda-core==1.2.0' 'cuda-bindings==13.4.1'
+uv pip install --python "$python" --link-mode copy --index-url https://pypi.org/simple/ 'diffusers-dynamic-offloader[vmm]==0.1.0rc6' 'ddo-vmm-allocator==0.1.0rc6' 'diffusers==0.43.0' 'accelerate==1.14.0' 'safetensors==0.8.0' 'psutil==7.2.2' 'numpy==2.5.3' 'cuda-core==1.2.0' 'cuda-bindings==13.4.1'
 uv pip check --python "$python"
 ```
 
@@ -72,7 +72,7 @@ Bash:
 "$python" -I -B -c "import importlib.metadata as m, torch, diffusers_dynamic_offloader as d; print('DDO:', m.version('diffusers-dynamic-offloader'), d.__file__); print('Allocator:', m.version('ddo-vmm-allocator')); print('Torch:', torch.__version__); print('CUDA initialized:', torch.cuda.is_initialized())"
 ```
 
-Expected: version `0.1.0rc5`, installed `site-packages` paths and
+Expected: version `0.1.0rc6`, installed `site-packages` paths and
 `CUDA initialized: False`. Importing the package does not start CUDA; this does
 not mean GPU support is missing.
 

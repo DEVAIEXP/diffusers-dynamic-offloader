@@ -20,8 +20,8 @@ values:
 | `ddo_vmm_allocator-0.1.0rc6-py3-none-win_amd64.whl` | `9722195b3810730b1baf1f8776111f017dc56d9eb78d7096286d8958d048e4d5` |
 | `ddo_vmm_allocator-0.1.0rc6-py3-none-manylinux_2_35_x86_64.whl` | `ec106e6fbce35cd24a6db9e93f5b5020a7eb68ae3f1bce544cfec5f2dbd36536` |
 
-Package sources are DDO `0b942e764a87616689d53f780ac787b44ea86d78` and
-allocator `3c24078a96f3faf6c052d28885c9d96d71fbb544`. Both allocator wheels
+Package sources are DDO `57729861dc37afc1214a57967248ad67f2eb21df` and
+allocator `ca21d8e79f07c54687b85964c99f3f0c8b535a00`. Both allocator wheels
 include the checked Torch bridge for PyTorch 2.12.1+cu132 and CPython 3.12. The
 Linux wheel was built in the Ubuntu 22.04 Docker image and repaired with
 auditwheel 6.8.2 to `manylinux_2_35_x86_64`; `libcuda.so.1` and the PyTorch
@@ -42,8 +42,8 @@ the original SHA256 values:
 | `ddo_vmm_allocator-0.1.0rc5-py3-none-win_amd64.whl` | `fd35ffbb62c842671b1f5c11d9560745d0af95cef41444e5c80ca85d76d8902e` |
 | `ddo_vmm_allocator-0.1.0rc5-py3-none-manylinux_2_35_x86_64.whl` | `e3da8d27017b35bb8c7cb15cb5cd1357208ef5eeef7e6840c6be657cd9726b0f` |
 
-Package sources are DDO `8fa41d82811c74caabb5ab96b00d4ebedf258c30`
-and allocator `3f7924ce1b27bae4fae70afb478ae4313cc018b6`.
+Package sources are DDO `c5a5165b9bdf9c815b1348fcf16f70fef7b31d3e`
+and allocator `55e495c00fee90ccde5c927b6555a845ed6afa68`.
 The Linux wheel was audited and repaired with auditwheel 6.8.2; it requires
 glibc 2.35 or newer and leaves `libcuda.so.1` external. No NVIDIA driver is
 bundled. Final Windows model acceptance and the remaining Linux/WSL CUDA

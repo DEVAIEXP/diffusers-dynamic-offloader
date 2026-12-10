@@ -38,8 +38,8 @@ hash, discovery and mocked bootstrap-child checks. These checks do not load
 CUDA. The selected model validations used the same native payloads; the
 final repaired Linux archive has not itself undergone a new model run.
 
-The source snapshots were matched to allocator commit `1528358` and DDO commit
-`7841e54`, including the allocator gitlink. Registry metadata and downloaded
+The source snapshots were matched to allocator commit `72f25b2` and DDO commit
+`1fef765`, including the allocator gitlink. Registry metadata and downloaded
 files matched all three hashes above. A clean Windows installation from PyPI
 passed dependency-free discovery and simulated bootstrap checks without CUDA;
 this does not replace the selected platform/model validation. No Git tags or
